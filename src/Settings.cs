@@ -21,6 +21,19 @@ public sealed class Settings
     public Dictionary<string, SearchLayout> SearchLayouts { get; set; } = new();
     /// Dock icon order (exe paths) as the user dragged them; apps not listed go after, in the order they first opened.
     public List<string> DockOrder { get; set; } = new();
+    /// Tray icon order (icon identifiers) as the user dragged them, same rules as DockOrder.
+    public List<string> TrayOrder { get; set; } = new();
+
+    /// Position of key in a saved order (case-insensitive); not listed = after everything listed.
+    public static int Rank(IList<string> order, string key)
+    {
+        for (int i = 0; i < order.Count; i++) if (string.Equals(order[i], key, StringComparison.OrdinalIgnoreCase)) return i;
+        return int.MaxValue;
+    }
+
+    /// Items placed by a saved order; the ones not in it keep their relative place after.
+    public static List<T> SortBy<T>(IEnumerable<T> items, Func<T, string> key, IList<string> order) =>
+        items.Select((x, i) => (x, i)).OrderBy(p => Rank(order, key(p.x))).ThenBy(p => p.i).Select(p => p.x).ToList();
 
     static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DomGlass", "settings.json");
 

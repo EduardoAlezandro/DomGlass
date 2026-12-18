@@ -133,6 +133,7 @@ sealed class SettingsWindow : Window
                 GlassOpacity = (int)glass.Value,
                 SearchLayouts = App.Config.SearchLayouts,
                 DockOrder = App.Config.DockOrder,
+                TrayOrder = App.Config.TrayOrder,
             });
             Close();
         }));

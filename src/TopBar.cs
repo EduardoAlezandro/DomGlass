@@ -75,7 +75,10 @@ sealed class TopBar : ShellWindow
         NotificationCenter.OpenChanged += open => clock.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 0 : 1, TimeSpan.FromMilliseconds(200)));
 
         var left = Row(HorizontalAlignment.Left, menu, title);
-        var right = Row(HorizontalAlignment.Right, chevron, media, battery, status, notif);
+        // Background apps' icons right on the bar, like the Windows tray; drag to reorder (shared with the flyout).
+        var trayIcons = Tray.View(wrap: false, cellW: 30, cellH: 28, iconSize: 16);
+        trayIcons.VerticalAlignment = VerticalAlignment.Center;
+        var right = Row(HorizontalAlignment.Right, trayIcons, chevron, media, battery, status, notif);
 
         var grid = new Grid();
         grid.Children.Add(left);

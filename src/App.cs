@@ -403,6 +403,8 @@ otas.txt" };
                // Saved order wins; apps not in it keep their place after; case-insensitive.
                && Dock.Groups(new[] { "a.exe" }, new[] { "c.exe", "d.exe", "e.exe" }, new[] { "D.exe", "a.exe" })
                       .Select(x => x.Exe).SequenceEqual(new[] { "d.exe", "a.exe", "c.exe", "e.exe" })
+               // Shared saved-order sort (tray icons): listed first in that order, others keep their relative place.
+               && Settings.SortBy(new[] { "b", "x", "a", "y" }, k => k, new[] { "A", "b" }).SequenceEqual(new[] { "a", "b", "x", "y" })
                // Focus order of the running list doesn't move icons that are already placed.
                && Dock.Groups(Array.Empty<string>(), new[] { "y.exe", "x.exe" }, new[] { "x.exe", "y.exe" })
                       .Select(x => x.Exe).SequenceEqual(new[] { "x.exe", "y.exe" })

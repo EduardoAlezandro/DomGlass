@@ -105,9 +105,7 @@ sealed class Dock : ShellWindow
         var all = pinned.Distinct(Ci).Select(p => (p, true))
             .Concat(runningExes.Where(e => !pinned.Contains(e, Ci)).Distinct(Ci).Select(e => (e, false)))
             .ToList();
-        if (order == null) return all;
-        int Rank(string exe) { for (int i = 0; i < order.Count; i++) if (Ci.Equals(order[i], exe)) return i; return int.MaxValue; }
-        return all.Select((g, i) => (g, i)).OrderBy(x => Rank(x.g.Item1)).ThenBy(x => x.i).Select(x => x.g).ToList();
+        return order == null ? all : Settings.SortBy(all, g => g.Item1, order);
     }
 
     /// Shared by every dock: the saved order plus apps as they first open this session (closing one keeps its slot).
