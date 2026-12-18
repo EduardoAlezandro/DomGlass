@@ -34,6 +34,9 @@ pub const LAUNCHPAD: Style = Style { anchor: (0.5, 0.5), from: 1.06 };
 pub const DIALOG: Style = Style { anchor: (0.5, 0.5), from: 0.94 };
 pub const PREVIEW: Style = Style { anchor: (0.5, 1.0), from: 0.86 };
 
+/// The frame clock's id of this animation (the window's content may animate too).
+const POP: u8 = 1;
+
 /// Opening: a touch of overshoot. Closing: quicker, none.
 const OPEN: (f32, f32) = (0.34, 0.78);
 const CLOSE: (f32, f32) = (0.2, 1.0);
@@ -96,7 +99,7 @@ pub fn show(hwnd: HWND, visual: &IDCompositionVisual2, dcomp: &IDCompositionDesk
         p.running = true;
         p.apply();
     });
-    anim::frames_on(hwnd);
+    anim::frames_on_for(hwnd, POP);
 }
 
 /// Starts the closing; the window is hidden when it ends. A window that never opened through `show` is hidden at once.
@@ -110,7 +113,7 @@ pub fn hide(hwnd: HWND) {
         true
     });
     if known {
-        anim::frames_on(hwnd);
+        anim::frames_on_for(hwnd, POP);
     } else {
         unsafe {
             let _ = ShowWindow(hwnd, SW_HIDE);
@@ -121,7 +124,7 @@ pub fn hide(hwnd: HWND) {
 /// Hides at once, no closing (the window is about to be destroyed).
 pub fn cut(hwnd: HWND) {
     POPS.with_borrow_mut(|v| v.retain(|p| p.hwnd != hwnd.0 as isize));
-    anim::frames_off(hwnd);
+    anim::frames_off_for(hwnd, POP);
     unsafe {
         let _ = ShowWindow(hwnd, SW_HIDE);
     }
@@ -150,7 +153,7 @@ pub fn frame(hwnd: HWND) -> bool {
         Some(p.t.pos <= 0.0)
     });
     if !running(hwnd) {
-        anim::frames_off(hwnd);
+        anim::frames_off_for(hwnd, POP);
     }
     if end == Some(true) {
         unsafe {

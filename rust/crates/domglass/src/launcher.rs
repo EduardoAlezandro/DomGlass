@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
+use crate::anim::{self, Clock, Spring};
 use crate::dock::HELD;
 use crate::lucide::Icon;
 use crate::search::{self, Act, Item};
@@ -22,7 +23,12 @@ const T_CARET: usize = 1;
 const T_GLIDE: usize = 2;
 const T_FILES: usize = 3;
 const RADIUS: f32 = 26.0;
-const HEAD_H: f32 = 78.0;
+const HEAD_H: f32 = 72.0;
+/// The row of filters under the field.
+const CHIPS_H: f32 = 40.0;
+const CHIP: Style = Style::new(12.5, Weight::Semi, Align::Center);
+/// The frame clock's id of the sliding filter pill (the window's transition has its own).
+const PILL: u8 = 2;
 const FOOT_H: f32 = 34.0;
 const DETAILS_W: f32 = 300.0;
 const HEADER_ROW: f32 = 30.0;
@@ -98,11 +104,106 @@ fn app_item(a: &(String, String), top: bool) -> Item {
     Item { title: a.0.clone(), subtitle: "Aplicativo".into(), target: format!("{}{}", search::APPS_PREFIX, a.1), is_top: top, ..Default::default() }
 }
 
-/// What the search shows for `text` (before the files, which come after a pause): pinned + all apps when empty; the calculator, the
-/// best app and the other apps when typing.
+/// What the search looks through (C#: none; Spotlight's categories). Tab and Shift+Tab, Ctrl+1 to Ctrl+7, or a click change it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Filter {
+    All,
+    Apps,
+    Files,
+    Folders,
+    Docs,
+    Images,
+    Settings,
+}
+
+pub const FILTERS: [Filter; 7] = [Filter::All, Filter::Apps, Filter::Files, Filter::Folders, Filter::Docs, Filter::Images, Filter::Settings];
+
+impl Filter {
+    pub fn label(self) -> &'static str {
+        match self {
+            Filter::All => "Tudo",
+            Filter::Apps => "Apps",
+            Filter::Files => "Arquivos",
+            Filter::Folders => "Pastas",
+            Filter::Docs => "Documentos",
+            Filter::Images => "Imagens",
+            Filter::Settings => "Configurações",
+        }
+    }
+
+    pub fn index(self) -> usize {
+        FILTERS.iter().position(|&f| f == self).unwrap_or(0)
+    }
+
+    /// The next filter `d` steps away, round the row.
+    pub fn step(self, d: i32) -> Filter {
+        FILTERS[(self.index() as i32 + d).rem_euclid(FILTERS.len() as i32) as usize]
+    }
+
+    /// Whether the results include files found after a pause, and which kinds.
+    pub fn files(self) -> Option<fn(search::Kind) -> bool> {
+        use search::Kind;
+        match self {
+            Filter::All => Some(|_| true),
+            Filter::Files => Some(|k| k != Kind::Folder),
+            Filter::Folders => Some(|k| k == Kind::Folder),
+            Filter::Docs => Some(|k| k == Kind::Document),
+            Filter::Images => Some(|k| k == Kind::Image),
+            Filter::Apps | Filter::Settings => None,
+        }
+    }
+
+    /// The section the files come under.
+    pub fn files_header(self) -> &'static str {
+        match self {
+            Filter::All => "Arquivos e pastas",
+            f => f.label(),
+        }
+    }
+}
+
+/// What the search shows for `text` with every filter (before the files, which come after a pause).
+#[cfg(test)]
 pub fn build_items(text: &str, apps: &[(String, String)], pins: &[PinRow]) -> Vec<Item> {
+    build_items_for(text, apps, pins, Filter::All)
+}
+
+/// What the search shows for `text` under `filter` (before the files, which come after a pause): pinned + all apps when empty; the
+/// calculator, the best app, the other apps and the settings pages when typing. A filter shows only its kind; the file kinds wait
+/// for text.
+pub fn build_items_for(text: &str, apps: &[(String, String)], pins: &[PinRow], filter: Filter) -> Vec<Item> {
     let q = text.trim();
     let mut r = Vec::new();
+    match filter {
+        Filter::All => {}
+        Filter::Apps => {
+            if q.is_empty() {
+                r.push(Item::header("Todos os apps"));
+                r.extend(apps.iter().map(|a| app_item(a, false)));
+            } else {
+                let found = search::rank(apps, q);
+                if !found.is_empty() {
+                    r.push(Item::header("Aplicativos"));
+                    r.extend(found.iter().take(60).map(|a| app_item(a, false)));
+                }
+            }
+            return r;
+        }
+        Filter::Settings => {
+            let found = search::settings_results(q);
+            if !found.is_empty() {
+                r.push(Item::header("Configurações do Windows"));
+                r.extend(found);
+            }
+            return r;
+        }
+        _ => {
+            if q.is_empty() {
+                r.push(Item::header(&format!("Digite para buscar em {}", filter.label().to_lowercase())));
+            }
+            return r;
+        }
+    }
     if q.is_empty() {
         if !pins.is_empty() {
             r.push(Item::header("Fixados"));
@@ -124,6 +225,11 @@ pub fn build_items(text: &str, apps: &[(String, String)], pins: &[PinRow]) -> Ve
                 r.extend(found[1..].iter().map(|a| app_item(a, false)));
             }
         }
+        let settings = search::settings_results(q);
+        if !settings.is_empty() {
+            r.push(Item::header("Configurações do Windows"));
+            r.extend(settings.into_iter().take(3));
+        }
     }
     r
 }
@@ -135,6 +241,8 @@ pub fn section(items: &[Item], i: usize) -> String {
 
 #[derive(Clone, Copy, Debug)]
 pub struct Geo {
+    /// the row of filters
+    pub chips: R,
     pub lead: R,
     pub field: R,
     pub tools: [R; 3],
@@ -146,15 +254,16 @@ pub struct Geo {
 
 /// Where everything sits in a panel of `w` x `h` DIP (zoom already applied).
 pub fn geo(w: f32, h: f32) -> Geo {
-    let tools = [0, 1, 2].map(|i| R::new(w - 16.0 - 34.0 * (3 - i) as f32 + 2.0, 22.0, 32.0, 32.0));
-    let head_line = HEAD_H;
+    let tools = [0, 1, 2].map(|i| R::new(w - 16.0 - 34.0 * (3 - i) as f32 + 2.0, 20.0, 32.0, 32.0));
+    let head_line = HEAD_H + CHIPS_H;
     let foot_line = h - FOOT_H;
     let body_top = head_line + 1.0;
     let body_h = (foot_line - body_top).max(0.0);
     let show = w >= 620.0; // a narrow window gives the list the whole width
     Geo {
-        lead: R::new(22.0, 24.0, 30.0, 30.0),
-        field: R::new(64.0, 24.0, (tools[0].x - 10.0 - 64.0).max(0.0), 30.0),
+        chips: R::new(16.0, HEAD_H - 6.0, (w - 32.0).max(0.0), 30.0),
+        lead: R::new(22.0, 22.0, 30.0, 30.0),
+        field: R::new(64.0, 22.0, (tools[0].x - 10.0 - 64.0).max(0.0), 30.0),
         tools,
         head_line,
         foot_line,
@@ -190,6 +299,13 @@ pub struct Launcher {
     act_rects: Vec<(R, Act)>,
     geo: Geo,
     view_h: f32,
+    filter: Filter,
+    /// where each filter's chip was drawn (DIP), for the clicks and the pill
+    chip_rects: Vec<R>,
+    /// the pill under the chosen filter slides: its left edge and width
+    pill_x: Spring,
+    pill_w: Spring,
+    clock: Clock,
 }
 
 thread_local! {
@@ -261,6 +377,11 @@ impl Launcher {
             act_rects: Vec::new(),
             geo: geo(720.0, 560.0),
             view_h: 0.0,
+            filter: Filter::All,
+            chip_rects: Vec::new(),
+            pill_x: Spring::new(0.0, anim::SNAPPY),
+            pill_w: Spring::new(0.0, anim::SNAPPY),
+            clock: Clock::new(),
         };
         let rc = Rc::new(RefCell::new(l));
         ui::register_panel(hwnd, rc.clone());
@@ -280,6 +401,8 @@ impl Launcher {
         let (w, h) = ((layout.width as f32 * mon.scale) as i32, (layout.height as f32 * mon.scale) as i32);
         let (ww, wh) = (mon.work.right - mon.work.left, mon.work.bottom - mon.work.top);
         self.tb.clear();
+        self.filter = Filter::All;
+        self.pill_w.snap(0.0); // placed under "Tudo" at once by the first paint
         self.rebuild();
         self.target = 0.0;
         self.scroll = 0.0;
@@ -338,14 +461,16 @@ impl Launcher {
     /// The results for the text now (no files yet) and the file search scheduled after a pause for fast typing.
     fn rebuild(&mut self) {
         let pins: Vec<PinRow> = crate::winlist::all_pins().into_iter().map(|p| PinRow { title: search::display_name(&p.exe), exe: p.exe, launch: p.launch }).collect();
-        self.items = build_items(&self.tb.text, &search::apps(), &pins);
+        self.items = build_items_for(&self.tb.text, &search::apps(), &pins, self.filter);
         self.tops = tops(&self.items);
         self.select(first_selectable(&self.items));
         self.target = 0.0;
         self.scroll = 0.0;
         unsafe {
             let _ = KillTimer(Some(self.win.hwnd), T_FILES);
-            if self.tb.text.trim().chars().count() >= 2 {
+            // every kind waits for two letters; a filter of files alone starts at one
+            let need = if self.filter == Filter::All { 2 } else { 1 };
+            if self.filter.files().is_some() && self.tb.text.trim().chars().count() >= need {
                 SetTimer(Some(self.win.hwnd), T_FILES, 120, None);
             }
         }
@@ -353,11 +478,17 @@ impl Launcher {
 
     fn add_files(&mut self) {
         let q = self.tb.text.trim().to_string();
-        let files = search::file_results(&q, 12);
+        let Some(keep) = self.filter.files() else { return };
+        let files = search::file_results_of(&q, if self.filter == Filter::All { 12 } else { 40 }, keep);
         if files.is_empty() {
+            if self.filter != Filter::All {
+                self.items.push(Item::header("Nada encontrado"));
+                self.tops = tops(&self.items);
+                self.paint();
+            }
             return;
         }
-        self.items.push(Item::header("Arquivos e pastas"));
+        self.items.push(Item::header(self.filter.files_header()));
         self.items.extend(files);
         self.tops = tops(&self.items);
         if self.sel.is_none() {
@@ -381,6 +512,40 @@ impl Launcher {
             self.scroll = t;
             self.target = t;
         }
+    }
+
+    /// Another filter: the results again, and the pill slides under its chip.
+    fn set_filter(&mut self, f: Filter) {
+        if f == self.filter {
+            return;
+        }
+        self.filter = f;
+        self.rebuild();
+        self.aim_pill();
+        self.paint();
+    }
+
+    fn aim_pill(&mut self) {
+        let Some(r) = self.chip_rects.get(self.filter.index()).copied() else { return };
+        if self.pill_w.pos == 0.0 {
+            self.pill_x.snap(r.x);
+            self.pill_w.snap(r.w);
+            return;
+        }
+        self.pill_x.to(r.x);
+        self.pill_w.to(r.w);
+        self.clock.tick();
+        anim::frames_on_for(self.win.hwnd, PILL);
+    }
+
+    /// One display frame of the pill.
+    fn pill_frame(&mut self) {
+        let dt = self.clock.tick();
+        let moving = self.pill_x.step(dt) | self.pill_w.step(dt);
+        if !moving {
+            anim::frames_off_for(self.win.hwnd, PILL);
+        }
+        self.paint();
     }
 
     fn max_scroll(&self) -> f32 {
@@ -443,6 +608,8 @@ impl Launcher {
         let zoom = self.zoom;
         let (items, tops, sel, hover, scroll, tb, acts, sel_path) = (&self.items, &self.tops, self.sel, self.hover, self.scroll, &self.tb, &self.acts, &self.sel_path);
         let (icons, act_rects, caret_on) = (&mut self.icons, &mut self.act_rects, self.caret_on);
+        let (filter, pill) = (self.filter, (self.pill_x.pos, self.pill_w.pos));
+        let mut chips = Vec::new();
         let mut geometry = self.geo;
         let r = self.win.draw(zoom, |c, w, h| {
             let g = geo(w, h);
@@ -451,6 +618,7 @@ impl Launcher {
             c.round(full, RADIUS / zoom, SMOKE);
             c.outline(full, RADIUS / zoom, white(0x40), 1.0);
             paint_head(c, &g, tb, caret_on, sel.and_then(|i| items.get(i)), icons);
+            chips = paint_chips(c, g.chips, filter, pill);
             c.fill(R::new(0.0, g.head_line, w, 1.0), white(0x1E));
             paint_list(c, &g, items, tops, sel, hover, scroll, icons);
             act_rects.clear();
@@ -459,10 +627,17 @@ impl Launcher {
             }
             c.fill(R::new(0.0, g.foot_line, w, 1.0), white(0x1E));
             c.text("Pesquisa do DomGlass", Style::new(12.0, Weight::Semi, Align::Left), R::new(22.0, g.foot_line + 1.0, 300.0, FOOT_H - 1.0), white(0x80));
-            c.text("\u{21B5}  Abrir      Esc  Fechar", Style::new(12.5, Weight::Normal, Align::Right), R::new(w - 320.0, g.foot_line + 1.0, 302.0, FOOT_H - 1.0), white(0xC8));
+            c.text("Tab  Filtro      \u{21B5}  Abrir      Esc  Fechar", Style::new(12.5, Weight::Normal, Align::Right), R::new(w - 420.0, g.foot_line + 1.0, 402.0, FOOT_H - 1.0), white(0xC8));
         });
         self.geo = geometry;
         self.view_h = geometry.list.h;
+        let first = self.chip_rects.is_empty() || self.pill_w.pos == 0.0;
+        self.chip_rects = chips;
+        if first && !self.chip_rects.is_empty() {
+            self.aim_pill();
+            self.paint(); // with the pill where it belongs
+            return;
+        }
         if let Err(e) = r {
             log::warn!("search: draw failed: {e}");
         }
@@ -502,6 +677,7 @@ impl Launcher {
                 let (x, y) = (p.x as f32 / s, p.y as f32 / s);
                 let g = &self.geo;
                 let busy = g.field.contains(x, y)
+                    || self.chip_rects.iter().any(|c| c.contains(x, y))
                     || g.tools.iter().any(|t| t.contains(x, y))
                     || self.row_under(x, y).is_some()
                     || self.act_rects.iter().any(|a| a.0.contains(x, y));
@@ -521,6 +697,8 @@ impl Launcher {
         use windows::Win32::UI::Input::KeyboardAndMouse::*;
         let (ctrl, shift) = (ui::key_down(ui::VK_CONTROL), ui::key_down(ui::VK_SHIFT));
         match VIRTUAL_KEY(vk) {
+            VK_TAB => self.set_filter(self.filter.step(if shift { -1 } else { 1 })),
+            k if ctrl && (VK_1.0..=VK_7.0).contains(&k.0) => self.set_filter(FILTERS[(k.0 - VK_1.0) as usize]),
             VK_DOWN => self.move_by(1),
             VK_UP => self.move_by(-1),
             VK_NEXT => self.move_by(8),
@@ -580,9 +758,10 @@ fn glass(scale: f32) -> GlassOptions {
 fn paint_head(c: &Canvas, g: &Geo, tb: &TextBox, caret_on: bool, sel: Option<&Item>, icons: &mut HashMap<(String, u32), Option<ID2D1Bitmap1>>) {
     // left of the field: the selected result's icon (the lens when there is none)
     let icon = sel.filter(|i| !i.is_header && !i.is_calc).and_then(|i| ui::icon_bitmap(&c.dc, icons, i.icon_name(), crate::icons::SMALL));
-    match icon {
-        Some(b) => c.bitmap(b, g.lead, 1.0),
-        None => c.icon(Icon::Search, Style::icons(19.0, Align::Center), g.lead, white(0xBF)),
+    match (icon, sel.and_then(|i| i.glyph)) {
+        (Some(b), _) => c.bitmap(b, g.lead, 1.0),
+        (None, Some(gl)) => c.icon(gl, Style::icons(19.0, Align::Center), g.lead, white(0xE0)),
+        (None, None) => c.icon(Icon::Search, Style::icons(19.0, Align::Center), g.lead, white(0xBF)),
     }
     let f = g.field;
     c.clip(f);
@@ -609,6 +788,51 @@ fn paint_head(c: &Canvas, g: &Geo, tb: &TextBox, caret_on: bool, sel: Option<&It
     }
 }
 
+/// The filters, left to right, with the pill under the chosen one at `pill` (x, width; it slides). Returns where each chip is.
+fn paint_chips(c: &Canvas, row: R, filter: Filter, pill: (f32, f32)) -> Vec<R> {
+    let mut x = row.x;
+    let mut rects = Vec::with_capacity(FILTERS.len());
+    for f in FILTERS {
+        let w = ui::text_width(f.label(), CHIP) + 24.0;
+        rects.push(R::new(x, row.y, w, row.h));
+        x += w + 4.0;
+    }
+    if pill.1 > 0.0 {
+        let p = R::new(pill.0, row.y + 2.0, pill.1, row.h - 4.0);
+        c.round(p, p.h / 2.0, white(0x30));
+        c.outline(p, p.h / 2.0, white(0x26), 1.0);
+    }
+    for (f, r) in FILTERS.iter().zip(&rects) {
+        c.text(f.label(), CHIP, *r, if *f == filter { 0xFFFF_FFFF } else { white(0x99) });
+    }
+    rects
+}
+
+/// A picture's thumbnail as a bitmap of this window, with its size in DIP; cached with the icons (cleared on hide).
+fn thumb_bitmap(dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, cache: &mut HashMap<(String, u32), Option<ID2D1Bitmap1>>, path: &str) -> Option<(ID2D1Bitmap1, f32, f32)> {
+    use windows::Win32::Graphics::Direct2D::Common::{D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_PIXEL_FORMAT};
+    use windows::Win32::Graphics::Direct2D::{D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1};
+    use windows::Win32::Graphics::Dxgi::Common::DXGI_FORMAT_B8G8R8A8_UNORM;
+    const PX: u32 = 512;
+    let key = (path.to_lowercase(), u32::MAX);
+    if !cache.contains_key(&key) {
+        let b = crate::icons::thumbnail(path, PX).and_then(|p| {
+            let props = D2D1_BITMAP_PROPERTIES1 {
+                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+                dpiX: 96.0,
+                dpiY: 96.0,
+                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+                ..Default::default()
+            };
+            unsafe { dc.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.bgra.as_ptr() as *const _), p.w * 4, &props).ok() }
+        });
+        cache.insert(key.clone(), b);
+    }
+    let b = cache.get(&key)?.clone()?;
+    let s = unsafe { b.GetPixelSize() };
+    Some((b, s.width as f32, s.height as f32))
+}
+
 fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usize>, hover: Option<usize>, scroll: f32, icons: &mut HashMap<(String, u32), Option<ID2D1Bitmap1>>) {
     let l = g.list;
     c.clip(l);
@@ -633,6 +857,9 @@ fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usi
         let ir = R::new(row.x + 14.0, row.y + (h - size) / 2.0, size, size);
         if it.is_calc {
             c.icon(Icon::Calculator, Style::icons(22.0, Align::Center), ir, white(0xE0));
+        } else if let Some(gl) = it.glyph {
+            c.round(ir.inset(2.0), 8.0, white(0x1E));
+            c.icon(gl, Style::icons(18.0, Align::Center), ir, white(0xE8));
         } else if let Some(b) = ui::icon_bitmap(&c.dc, icons, it.icon_name(), crate::icons::SMALL) {
             c.bitmap(b, ir, 1.0);
         }
@@ -660,7 +887,22 @@ fn paint_details(c: &Canvas, d: R, items: &[Item], sel: Option<usize>, path: Opt
     let mut y = d.y + 18.0;
     let x = d.x + 18.0;
     let wide = d.w - 30.0;
-    if !it.is_calc {
+    let thumb = (search::kind_of(&it.target, false) == search::Kind::Image).then(|| thumb_bitmap(&c.dc, icons, &it.target)).flatten();
+    if let Some((b, tw, th)) = thumb {
+        // the picture itself, fitted in the column (Spotlight's preview)
+        let (bw, bh) = (d.w - 36.0, 170.0);
+        let k = (bw / tw).min(bh / th).min(1.0);
+        let (fw, fh) = (tw * k, th * k);
+        let r = R::new(x + (bw - fw) / 2.0, y, fw, fh);
+        c.bitmap(&b, r, 1.0);
+        c.outline(r, 6.0, white(0x30), 1.0);
+        y += fh + 14.0;
+    } else if let Some(gl) = it.glyph {
+        let r = R::new(x, y, 72.0, 72.0);
+        c.round(r, 18.0, white(0x1E));
+        c.icon(gl, Style::icons(38.0, Align::Center), r, white(0xF0));
+        y += 72.0 + 14.0;
+    } else if !it.is_calc {
         let big = ui::icon_bitmap(&c.dc, icons, it.icon_name(), crate::icons::LARGE).map(|b| b.clone());
         let b = match big {
             Some(b) => Some(b),
@@ -794,6 +1036,10 @@ impl Panel for Launcher {
                     self.paint();
                 }
             }
+            anim::WM_FRAME => {
+                self.pill_frame();
+                return Some(LRESULT(0));
+            }
             WM_LBUTTONUP => {
                 let (x, y) = self.to_dip(lp);
                 if let Some(i) = self.row_under(x, y) {
@@ -804,6 +1050,8 @@ impl Panel for Launcher {
                     if let Some(i) = self.sel {
                         self.run(a, i);
                     }
+                } else if let Some(n) = self.chip_rects.iter().position(|c| c.contains(x, y)) {
+                    self.set_filter(FILTERS[n]);
                 } else if self.geo.tools[0].contains(x, y) {
                     self.hide();
                     crate::launchpad::toggle();
@@ -831,6 +1079,32 @@ mod tests {
 
     fn sample() -> Vec<Item> {
         build_items("code", &[app("Visual Studio Code", "v"), app("Code Helper", "h"), app("Edge", "e"), app("Code", "c")], &[])
+    }
+
+    #[test]
+    fn filters_go_round_and_show_only_their_kind() {
+        assert_eq!(Filter::All.step(-1), Filter::Settings);
+        assert_eq!(Filter::Settings.step(1), Filter::All);
+        assert_eq!(Filter::Apps.step(2), Filter::Folders);
+        let apps = [app("Visual Studio Code", "v"), app("Som do Sistema", "s")];
+        // apps only: no calculator, no settings, every match listed
+        let v = build_items_for("so", &apps, &[], Filter::Apps);
+        assert!(v.iter().all(|i| i.is_header || i.target.starts_with(search::APPS_PREFIX)));
+        assert_eq!(build_items_for("", &apps, &[], Filter::Apps).len(), 3);
+        // settings only
+        let v = build_items_for("som", &apps, &[], Filter::Settings);
+        assert_eq!(v[1].target, "ms-settings:sound");
+        assert!(v.iter().all(|i| i.is_header || i.glyph.is_some()));
+        // a file kind with no text waits for it; with text the files come later
+        let v = build_items_for("", &apps, &[], Filter::Images);
+        assert!(v.len() == 1 && v[0].is_header);
+        assert!(build_items_for("foto", &apps, &[], Filter::Images).is_empty());
+        assert!(Filter::Folders.files().is_some_and(|k| k(search::Kind::Folder) && !k(search::Kind::Image)));
+        assert!(Filter::Apps.files().is_none());
+        // everything: the settings pages come after the apps
+        let v = build_items_for("som", &apps, &[], Filter::All);
+        let t: Vec<&str> = v.iter().map(|i| i.title.as_str()).collect();
+        assert_eq!(&t[..4], ["Melhor resultado", "Som do Sistema", "Configurações do Windows", "Som"]);
     }
 
     #[test]

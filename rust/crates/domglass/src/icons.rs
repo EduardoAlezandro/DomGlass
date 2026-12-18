@@ -8,7 +8,7 @@ use std::sync::{Arc, Mutex};
 use windows::Win32::Foundation::SIZE;
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAP, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, GetObjectW, HGDIOBJ, ReleaseDC};
 use windows::Win32::Storage::FileSystem::{GetFileVersionInfoSizeW, GetFileVersionInfoW, VerQueryValueW};
-use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_ICONONLY};
+use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF, SIIGBF_ICONONLY, SIIGBF_THUMBNAILONLY};
 use windows::core::{HSTRING, PCWSTR};
 
 /// The size the lists draw at (34 DIP at most, 48 px is exact at 150 %) and the size of the big icons (Launchpad, details).
@@ -35,10 +35,20 @@ pub fn load(name: &str, px: u32) -> Option<Arc<Px>> {
 }
 
 fn shell_icon(name: &str, px: u32) -> Option<Px> {
+    // the exact size, no SIIGBF_BIGGERSIZEOK: that flag hands back 256 px bitmaps, ~7x the memory for every preloaded app
+    shell_image(name, px, SIIGBF_ICONONLY)
+}
+
+/// A picture's thumbnail fitted in `px` x `px` (the search's preview), not cached: it is big and seen once. None for anything that
+/// has no thumbnail of its own (the shell would give its icon).
+pub fn thumbnail(path: &str, px: u32) -> Option<Px> {
+    shell_image(path, px, SIIGBF_THUMBNAILONLY)
+}
+
+fn shell_image(name: &str, px: u32, flags: SIIGBF) -> Option<Px> {
     unsafe {
         let factory: IShellItemImageFactory = SHCreateItemFromParsingName(&HSTRING::from(name), None).ok()?;
-        // the exact size, no SIIGBF_BIGGERSIZEOK: that flag hands back 256 px bitmaps, ~7x the memory for every preloaded app
-        let hbmp = factory.GetImage(SIZE { cx: px as i32, cy: px as i32 }, SIIGBF_ICONONLY).ok()?;
+        let hbmp = factory.GetImage(SIZE { cx: px as i32, cy: px as i32 }, flags).ok()?;
         let mut bm = BITMAP::default();
         let got = GetObjectW(HGDIOBJ(hbmp.0), size_of::<BITMAP>() as i32, Some(&mut bm as *mut _ as *mut _));
         let (w, h) = (bm.bmWidth.max(0) as u32, bm.bmHeight.unsigned_abs());
@@ -65,6 +75,10 @@ fn shell_icon(name: &str, px: u32) -> Option<Px> {
         let _ = DeleteObject(HGDIOBJ(hbmp.0));
         if lines == 0 {
             return None;
+        }
+        // a bitmap with no alpha at all (most photo thumbnails, old icons) is opaque, not invisible
+        if bgra.chunks_exact(4).all(|c| c[3] == 0) {
+            bgra.chunks_exact_mut(4).for_each(|c| c[3] = 255);
         }
         crate::dock::premultiply_if_straight(&mut bgra);
         Some(Px { w, h, bgra })

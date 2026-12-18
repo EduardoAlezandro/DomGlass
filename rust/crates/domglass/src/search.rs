@@ -26,6 +26,8 @@ pub struct Item {
     pub is_top: bool,
     /// Where the icon comes from when it is not `target`: a pinned .lnk shows its app's icon, without the shortcut arrow.
     pub icon_path: Option<String>,
+    /// Drawn as this line icon instead of a shell icon (a settings page has none of its own).
+    pub glyph: Option<crate::lucide::Icon>,
 }
 
 impl Item {
@@ -146,13 +148,41 @@ pub fn match_apps(q: &str) -> Vec<(String, String)> {
 
 // ------------------------------------------------------------------ files
 
-/// Files and folders from DomGlass's own index; the Windows Search fallback of the C# is not ported (see report).
+
+/// What a file result is, for the search's filters.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    Document,
+    Image,
+    Other,
+}
+
+const DOCS: [&str; 16] = ["pdf", "doc", "docx", "odt", "rtf", "txt", "md", "xls", "xlsx", "ods", "csv", "ppt", "pptx", "odp", "epub", "json"];
+const IMAGES: [&str; 12] = ["png", "jpg", "jpeg", "gif", "bmp", "webp", "svg", "heic", "ico", "tif", "tiff", "avif"];
+
+pub fn kind_of(path: &str, dir: bool) -> Kind {
+    if dir {
+        return Kind::Folder;
+    }
+    let ext = Path::new(path).extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
+    if DOCS.contains(&ext.as_str()) {
+        Kind::Document
+    } else if IMAGES.contains(&ext.as_str()) {
+        Kind::Image
+    } else {
+        Kind::Other
+    }
+}
+
+/// Files and folders from DomGlass's own index; the Windows Search fallback of the C# is not ported.
 // ponytail: until the index has loaded (the very first run, before the first scan ends) there are no file results; the C# asks the
 // Windows Search index through ADODB meanwhile. Port with IDBInitialize/OLE DB if the first minute matters.
-pub fn file_results(q: &str, max: usize) -> Vec<Item> {
-    fileindex::query(q, max * 3)
+/// Files and folders of the kinds `keep` accepts, at most `max` (the index is asked for more, since the filter drops some).
+pub fn file_results_of(q: &str, max: usize, keep: impl Fn(Kind) -> bool) -> Vec<Item> {
+    fileindex::query(q, max * 12)
         .into_iter()
-        .filter(|(p, _)| Path::new(p).exists()) // anything deleted behind the watcher's back is dropped here
+        .filter(|(p, dir)| keep(kind_of(p, *dir)) && Path::new(p).exists())
         .take(max)
         .map(|(p, dir)| {
             let parent = Path::new(&p).parent().map(|d| d.to_string_lossy().into_owned()).unwrap_or_default();
@@ -160,6 +190,59 @@ pub fn file_results(q: &str, max: usize) -> Vec<Item> {
             Item { title: name, subtitle: format!("{}{}", if dir { "Pasta · " } else { "" }, parent), target: p, ..Default::default() }
         })
         .collect()
+}
+
+// ------------------------------------------------------------------ Windows settings
+
+/// The pages of Windows Settings the search finds: (title, words people type for it, what opens it).
+pub const SETTINGS: [(&str, &str, &str); 34] = [
+    ("Bluetooth e dispositivos", "bluetooth fone mouse teclado parear", "ms-settings:bluetooth"),
+    ("Wi-Fi", "wifi rede sem fio internet", "ms-settings:network-wifi"),
+    ("Rede e Internet", "rede internet ethernet cabo ip proxy", "ms-settings:network"),
+    ("VPN", "vpn rede privada", "ms-settings:network-vpn"),
+    ("Tela", "tela monitor resolução escala brilho hdr vídeo display", "ms-settings:display"),
+    ("Luz noturna", "luz noturna azul noite", "ms-settings:nightlight"),
+    ("Som", "som áudio volume alto-falantes microfone fone", "ms-settings:sound"),
+    ("Notificações", "notificações avisos não perturbe foco", "ms-settings:notifications"),
+    ("Energia e bateria", "energia bateria suspensão desligar tela economia", "ms-settings:powersleep"),
+    ("Armazenamento", "armazenamento disco espaço limpeza", "ms-settings:storagesense"),
+    ("Área de transferência", "área de transferência copiar colar histórico clipboard", "ms-settings:clipboard"),
+    ("Multitarefa", "multitarefa janelas ajustar snap alt tab", "ms-settings:multitasking"),
+    ("Plano de fundo", "plano de fundo papel de parede wallpaper imagem", "ms-settings:personalization-background"),
+    ("Cores", "cores tema escuro claro destaque acento", "ms-settings:colors"),
+    ("Temas", "temas tema cursor sons", "ms-settings:themes"),
+    ("Tela de bloqueio", "tela de bloqueio bloqueio", "ms-settings:lockscreen"),
+    ("Barra de tarefas", "barra de tarefas taskbar ícones bandeja", "ms-settings:taskbar"),
+    ("Fontes", "fontes letras tipografia", "ms-settings:fonts"),
+    ("Aplicativos instalados", "aplicativos programas desinstalar remover apps", "ms-settings:appsfeatures"),
+    ("Aplicativos padrão", "aplicativos padrão abrir com navegador padrão", "ms-settings:defaultapps"),
+    ("Inicialização", "inicialização iniciar com o windows startup", "ms-settings:startupapps"),
+    ("Suas informações", "conta usuário foto perfil", "ms-settings:yourinfo"),
+    ("Opções de entrada", "senha pin windows hello entrar login", "ms-settings:signinoptions"),
+    ("Data e hora", "data hora fuso relógio horário", "ms-settings:dateandtime"),
+    ("Idioma e região", "idioma região língua formato teclado", "ms-settings:regionlanguage"),
+    ("Mouse", "mouse ponteiro cursor rolagem velocidade", "ms-settings:mousetouchpad"),
+    ("Impressoras e scanners", "impressora scanner imprimir", "ms-settings:printers"),
+    ("Jogos", "jogos game bar captura modo de jogo", "ms-settings:gaming-gamebar"),
+    ("Acessibilidade", "acessibilidade lupa narrador contraste legenda", "ms-settings:easeofaccess"),
+    ("Privacidade e segurança", "privacidade segurança permissões câmera localização", "ms-settings:privacy"),
+    ("Segurança do Windows", "antivírus defender segurança firewall vírus", "windowsdefender:"),
+    ("Windows Update", "atualização update atualizar", "ms-settings:windowsupdate"),
+    ("Sobre o computador", "sobre sistema processador memória nome do pc especificações", "ms-settings:about"),
+    ("Painel de Controle", "painel de controle control", "control.exe"),
+];
+
+fn settings_item(s: &(&str, &str, &str)) -> Item {
+    Item { title: s.0.into(), subtitle: "Configurações do Windows".into(), target: s.2.into(), glyph: Some(crate::lucide::Icon::Settings), ..Default::default() }
+}
+
+/// The settings pages for `q` (their title first, then the words behind them); every page for an empty `q`.
+pub fn settings_results(q: &str) -> Vec<Item> {
+    if q.trim().is_empty() {
+        return SETTINGS.iter().map(settings_item).collect();
+    }
+    let named: Vec<(String, String)> = SETTINGS.iter().map(|s| (format!("{} {}", s.0, s.1), s.2.to_string())).collect();
+    rank(&named, q).into_iter().filter_map(|(_, uri)| SETTINGS.iter().find(|s| s.2 == uri)).map(settings_item).collect()
 }
 
 // ------------------------------------------------------------------ calculator
@@ -411,6 +494,26 @@ mod tests {
         assert!(!is_app(r"C:\a\leia.TXT", "Leia"));
         assert!(!is_app("x", "Brave Uninstall"));
         assert!(!is_app("x.msc", "Services"));
+    }
+
+    #[test]
+    fn settings_are_found_by_title_and_by_what_people_type() {
+        assert_eq!(settings_results("som")[0].target, "ms-settings:sound");
+        assert!(settings_results("papel de parede").iter().any(|i| i.target == "ms-settings:personalization-background"));
+        assert!(settings_results("wallpaper").iter().any(|i| i.target == "ms-settings:personalization-background"));
+        assert!(settings_results("blue").iter().any(|i| i.target == "ms-settings:bluetooth"));
+        assert_eq!(settings_results("").len(), SETTINGS.len());
+        assert!(settings_results("zzzz").is_empty());
+        assert!(settings_results("som").iter().all(|i| i.glyph.is_some()));
+    }
+
+    #[test]
+    fn files_are_sorted_into_kinds() {
+        assert_eq!(kind_of(r"C:\a\Relatório.PDF", false), Kind::Document);
+        assert_eq!(kind_of(r"C:\a\foto.jpeg", false), Kind::Image);
+        assert_eq!(kind_of(r"C:\a\fotos", true), Kind::Folder);
+        assert_eq!(kind_of(r"C:\a\setup.exe", false), Kind::Other);
+        assert_eq!(kind_of(r"C:\a\sem extensão", false), Kind::Other);
     }
 
     #[test]

@@ -97,32 +97,42 @@ impl Default for Clock {
     }
 }
 
-static WANT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+/// (window, who asked): two animations of one window (its transition, its content) ask and stop on their own.
+static WANT: Mutex<Vec<(isize, u8)>> = Mutex::new(Vec::new());
 static WAKE: Condvar = Condvar::new();
 static STARTED: std::sync::Once = std::sync::Once::new();
 
 /// `hwnd` gets `WM_FRAME` at every display frame until [`frames_off`].
 pub fn frames_on(hwnd: HWND) {
+    frames_on_for(hwnd, 0);
+}
+
+pub fn frames_off(hwnd: HWND) {
+    frames_off_for(hwnd, 0);
+}
+
+/// The same, for one of several animations of a window (`who`): the window gets frames while any of them asks.
+pub fn frames_on_for(hwnd: HWND, who: u8) {
     STARTED.call_once(|| {
         let _ = std::thread::Builder::new().name("domglass-frames".into()).spawn(frame_thread);
     });
     if let Ok(mut v) = WANT.lock() {
-        if !v.contains(&(hwnd.0 as isize)) {
-            v.push(hwnd.0 as isize);
+        if !v.contains(&(hwnd.0 as isize, who)) {
+            v.push((hwnd.0 as isize, who));
         }
         WAKE.notify_one();
     }
 }
 
-pub fn frames_off(hwnd: HWND) {
+pub fn frames_off_for(hwnd: HWND, who: u8) {
     if let Ok(mut v) = WANT.lock() {
-        v.retain(|&h| h != hwnd.0 as isize);
+        v.retain(|&w| w != (hwnd.0 as isize, who));
     }
 }
 
 fn frame_thread() {
     loop {
-        let targets: Vec<isize> = {
+        let mut targets: Vec<isize> = {
             let Ok(mut v) = WANT.lock() else { return };
             while v.is_empty() {
                 v = match WAKE.wait(v) {
@@ -130,8 +140,10 @@ fn frame_thread() {
                     Err(_) => return,
                 };
             }
-            v.clone()
+            v.iter().map(|w| w.0).collect()
         };
+        targets.sort_unstable();
+        targets.dedup();
         // vsync of the compositor; if DWM cannot say (no composition), fall back to ~120 Hz
         if unsafe { DwmFlush() }.is_err() {
             std::thread::sleep(std::time::Duration::from_millis(8));
