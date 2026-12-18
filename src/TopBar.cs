@@ -29,7 +29,9 @@ sealed class TopBar : ShellWindow
         grid.Children.Add(left);
         grid.Children.Add(clock);
         grid.Children.Add(right);
-        Content = new Border { Background = Tint, Padding = new Thickness(6, 0, 6, 0), Child = grid };
+        var surface = Surface(grid);
+        surface.Padding = new Thickness(6, 0, 6, 0);
+        Content = surface;
 
         timer.Tick += (_, _) => Tick();
         timer.Start();

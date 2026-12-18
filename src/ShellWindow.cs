@@ -15,7 +15,22 @@ abstract class ShellWindow : Window
     protected double Scale = 1;
     uint callbackMsg;
 
-    protected static readonly Brush Tint = Frozen(Color.FromArgb(0x55, 0x10, 0x10, 0x16));
+    static readonly Brush Sheen = WhiteFade(0x22, 0x06);    // light catching the top of the glass
+    static readonly Brush EdgeLight = WhiteFade(0x55, 0x10); // thin bright rim, strongest on top
+
+    /// The glass surface laid over the blurred backdrop: faint sheen + bright rim, no grey fill.
+    internal static Border Surface(UIElement child, double radius = 8) => new()
+    {
+        Child = child, CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1),
+        Background = Sheen, BorderBrush = EdgeLight,
+    };
+
+    static Brush WhiteFade(byte top, byte bottom)
+    {
+        var b = new LinearGradientBrush(Color.FromArgb(top, 255, 255, 255), Color.FromArgb(bottom, 255, 255, 255), 90);
+        b.Freeze();
+        return b;
+    }
 
     protected ShellWindow(Forms.Screen screen)
     {
@@ -114,5 +129,4 @@ abstract class ShellWindow : Window
         return p;
     }
 
-    static Brush Frozen(Color c) { var b = new SolidColorBrush(c); b.Freeze(); return b; }
 }

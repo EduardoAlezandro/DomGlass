@@ -62,15 +62,33 @@ static class Native
     [DllImport("kernel32.dll")] public static extern bool CloseHandle(IntPtr h);
     [DllImport("kernel32.dll", CharSet = CharSet.Unicode)] public static extern bool QueryFullProcessImageName(IntPtr proc, int flags, StringBuilder sb, ref int size);
 
-    /// Dark acrylic backdrop + rounded corners (Windows 11 22H2+).
+    [StructLayout(LayoutKind.Sequential)] struct ACCENT_POLICY { public int State, Flags; public uint Gradient; public int Anim; }
+    [StructLayout(LayoutKind.Sequential)] struct WCA_DATA { public int Attr; public IntPtr Data; public int Size; }
+    [DllImport("user32.dll")] static extern int SetWindowCompositionAttribute(IntPtr h, ref WCA_DATA d);
+
+    /// Real glass: blur of what's behind with a barely-there dark tint (strength = Settings.GlassOpacity),
+    /// instead of the system acrylic, which is too opaque and grey. Plus rounded corners.
+    // ponytail: SetWindowCompositionAttribute is undocumented (same API TranslucentTB uses); if a Windows build breaks it, switch back to DWMWA_SYSTEMBACKDROP_TYPE = 3.
     public static void ApplyGlass(IntPtr h)
     {
-        int on = 1, round = 2, acrylic = 3;
-        DwmSetWindowAttribute(h, 20, ref on, 4);      // DWMWA_USE_IMMERSIVE_DARK_MODE
-        DwmSetWindowAttribute(h, 33, ref round, 4);   // DWMWA_WINDOW_CORNER_PREFERENCE = round
-        DwmSetWindowAttribute(h, 38, ref acrylic, 4); // DWMWA_SYSTEMBACKDROP_TYPE = transient (acrylic)
+        int on = 1, round = 2, none = 1;
+        DwmSetWindowAttribute(h, 20, ref on, 4);    // DWMWA_USE_IMMERSIVE_DARK_MODE
+        DwmSetWindowAttribute(h, 33, ref round, 4); // DWMWA_WINDOW_CORNER_PREFERENCE = round
+        DwmSetWindowAttribute(h, 38, ref none, 4);  // no system backdrop; the accent below draws the blur
         var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         DwmExtendFrameIntoClientArea(h, ref m);
+
+        uint alpha = (uint)Math.Clamp(App.Config.GlassOpacity * 255 / 100, 0, 255);
+        var accent = new ACCENT_POLICY { State = 4, Flags = 2, Gradient = alpha << 24 | 0x120A0A }; // ACRYLICBLURBEHIND, tint AABBGGRR
+        int size = Marshal.SizeOf<ACCENT_POLICY>();
+        var ptr = Marshal.AllocHGlobal(size);
+        try
+        {
+            Marshal.StructureToPtr(accent, ptr, false);
+            var data = new WCA_DATA { Attr = 19, Data = ptr, Size = size }; // WCA_ACCENT_POLICY
+            SetWindowCompositionAttribute(h, ref data);
+        }
+        finally { Marshal.FreeHGlobal(ptr); }
     }
 
     public static void SendKeys(params byte[] keys)

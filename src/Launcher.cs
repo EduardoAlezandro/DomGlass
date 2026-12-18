@@ -80,7 +80,7 @@ sealed class Launcher : Window
         root.Children.Add(searchRow);
         root.Children.Add(sep);
         root.Children.Add(list);
-        Content = new Border { Background = new SolidColorBrush(Color.FromArgb(0x66, 0x10, 0x10, 0x16)), Child = root };
+        Content = ShellWindow.Surface(root);
 
         box.TextChanged += (_, _) =>
         {
@@ -109,6 +109,7 @@ sealed class Launcher : Window
     void Open()
     {
         AppIndex.Refresh(); // background; new installs show up on the next open
+        Native.ApplyGlass(hwnd); // picks up a changed glass strength
         Place();
         box.Clear();
         _ = Search("");

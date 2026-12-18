@@ -101,6 +101,48 @@ sealed class App : Application
               </Setter.Value>
             </Setter>
           </Style>
+          <!-- Menus and tooltips: smoky translucent panels with the same bright rim as the glass. -->
+          <Style TargetType="ContextMenu">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ContextMenu">
+                  <Border Background="#E61A1A22" BorderBrush="#40FFFFFF" BorderThickness="1" CornerRadius="10" Padding="4">
+                    <ItemsPresenter/>
+                  </Border>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style TargetType="MenuItem">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="MenuItem">
+                  <Border x:Name="b" CornerRadius="6" Padding="12,6" Background="Transparent">
+                    <ContentPresenter ContentSource="Header" RecognizesAccessKey="True"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsHighlighted" Value="True"><Setter TargetName="b" Property="Background" Value="#26FFFFFF"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style TargetType="ToolTip">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="HasDropShadow" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ToolTip">
+                  <Border Background="#E61A1A22" BorderBrush="#40FFFFFF" BorderThickness="1" CornerRadius="6" Padding="9,5">
+                    <ContentPresenter/>
+                  </Border>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
           <DataTemplate x:Key="ResultTemplate">
             <Grid Margin="2,1">
               <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>

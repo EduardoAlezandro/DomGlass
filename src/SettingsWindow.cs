@@ -1,6 +1,8 @@
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Interop;
 using System.Windows.Media;
+using System.Windows.Shell;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
@@ -28,13 +30,30 @@ sealed class SettingsWindow : Window
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
         ResizeMode = ResizeMode.NoResize;
-        Background = new SolidColorBrush(Color.FromRgb(0x1E, 0x1E, 0x24));
+        WindowStyle = WindowStyle.None;
+        Background = Brushes.Transparent;
         Foreground = Brushes.White;
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
+        // Glass window with our own title row; the top 44px drags the window.
+        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 44, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
+        SourceInitialized += (_, _) =>
+        {
+            var h = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(h).CompositionTarget.BackgroundColor = Colors.Transparent;
+            Native.ApplyGlass(h);
+        };
 
         var cfg = App.Config;
-        var p = new StackPanel { Margin = new Thickness(22) };
+        var p = new StackPanel { Margin = new Thickness(22, 4, 22, 22) };
+
+        var close = new Button { Content = "", ToolTip = "Fechar", Style = (Style)Application.Current.Resources["Glass"], HorizontalAlignment = HorizontalAlignment.Right };
+        close.Click += (_, _) => Close();
+        WindowChrome.SetIsHitTestVisibleInChrome(close, true);
+        var titleRow = new Grid { Height = 44, Margin = new Thickness(-10, 0, -14, 0) };
+        titleRow.Children.Add(new TextBlock { Text = "Vitral", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
+        titleRow.Children.Add(close);
+        p.Children.Add(titleRow);
 
         p.Children.Add(Header("Monitores"));
         p.Children.Add(Note("Se nenhuma barra for marcada, o monitor principal mantém a dele, para estas configurações continuarem acessíveis."));
@@ -61,12 +80,30 @@ sealed class SettingsWindow : Window
         p.Children.Add(startup);
         var accentRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         accentRow.Children.Add(new TextBlock { Text = "Cor de destaque (#RRGGBB)", Width = 200, VerticalAlignment = VerticalAlignment.Center });
-        var accent = new TextBox { Text = cfg.Accent, Width = 110, HorizontalAlignment = HorizontalAlignment.Left };
+        var accent = new TextBox
+        {
+            Text = cfg.Accent, Width = 110, HorizontalAlignment = HorizontalAlignment.Left, Padding = new Thickness(6, 3, 6, 3),
+            Background = Fill, BorderBrush = Rim, Foreground = Brushes.White, CaretBrush = Brushes.White,
+        };
         accentRow.Children.Add(accent);
         p.Children.Add(accentRow);
 
+        var glassRow = new DockPanel { Margin = new Thickness(0, 10, 0, 0) };
+        var glassLabel = new TextBlock { Width = 200, VerticalAlignment = VerticalAlignment.Center };
+        var glass = new Slider { Minimum = 0, Maximum = 90, Value = cfg.GlassOpacity, IsSnapToTickEnabled = true, TickFrequency = 5, VerticalAlignment = VerticalAlignment.Center };
+        void Label() => glassLabel.Text = $"Escurecer o vidro: {glass.Value:0}%";
+        glass.ValueChanged += (_, _) => Label();
+        Label();
+        glassRow.Children.Add(glassLabel);
+        glassRow.Children.Add(glass);
+        p.Children.Add(glassRow);
+
         p.Children.Add(Header("Fixados no dock"));
-        var pinned = new ListBox { Height = 140 };
+        var pinned = new ListBox
+        {
+            Height = 140, Background = Fill, BorderBrush = Rim, Foreground = Brushes.White,
+            ItemContainerStyle = (Style)Application.Current.Resources["ResultItem"],
+        };
         foreach (var x in cfg.Pinned) pinned.Items.Add(x);
         p.Children.Add(pinned);
         var pinButtons = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 6, 0, 0) };
@@ -93,13 +130,17 @@ sealed class SettingsWindow : Window
                 Accent = accent.Text.Trim(),
                 HideTaskbar = hide.IsChecked == true,
                 WinKeyOpensSearch = winKey.IsChecked == true,
+                GlassOpacity = (int)glass.Value,
             });
             Close();
         }));
         p.Children.Add(actions);
 
-        Content = p;
+        Content = ShellWindow.Surface(p);
     }
+
+    static readonly Brush Fill = new SolidColorBrush(Color.FromArgb(0x1A, 0xFF, 0xFF, 0xFF));
+    static readonly Brush Rim = new SolidColorBrush(Color.FromArgb(0x40, 0xFF, 0xFF, 0xFF));
 
     static void Move(ListBox list, int delta)
     {
@@ -116,7 +157,12 @@ sealed class SettingsWindow : Window
     static CheckBox Check(string t, bool on) => new() { Content = t, IsChecked = on, Foreground = Brushes.White, Margin = new Thickness(0, 3, 16, 3), VerticalAlignment = VerticalAlignment.Center };
     static Button Btn(string t, Action click)
     {
-        var b = new Button { Content = t, Padding = new Thickness(14, 5, 14, 5), Margin = new Thickness(0, 0, 8, 0) };
+        var b = new Button
+        {
+            Content = t, Padding = new Thickness(14, 6, 14, 6), Margin = new Thickness(0, 0, 8, 0),
+            Style = (Style)Application.Current.Resources["Glass"], FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
+            FontSize = 13, Background = Fill,
+        };
         b.Click += (_, _) => click();
         return b;
     }

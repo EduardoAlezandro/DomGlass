@@ -19,7 +19,7 @@ sealed class Dock : ShellWindow
 
     public Dock(Forms.Screen screen) : base(screen)
     {
-        Content = new Border { Background = Tint, Child = items };
+        Content = Surface(items);
         // ponytail: 1s polling of the window list; SetWinEventHook would make it instant.
         timer.Tick += (_, _) => Refresh();
         timer.Start();
