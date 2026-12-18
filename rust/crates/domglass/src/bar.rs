@@ -115,9 +115,12 @@ const APPBAR_MSG: u32 = WM_APP + 1;
 const REFRESH_MSG: u32 = WM_APP + 2;
 const MENU_Y: f32 = 3.0;
 const MENU_H: f32 = 28.0;
-/// The speaker and the network icons of the status tab, and the charger bolt after the battery percentage (DIP).
-const STATUS_ICON: f32 = 14.0;
-const BOLT: f32 = 12.0;
+/// The bar's Lucide glyphs (menu, arrow, speaker, network, bell), the charger bolt after the battery percentage and the now
+/// playing pill's glyphs (DIP). 14 read too small next to the 13 pt text (Eduardo, 2026-12-18).
+const GLYPH: f32 = 17.0;
+const STATUS_ICON: f32 = GLYPH;
+const BOLT: f32 = 14.0;
+const MEDIA_GLYPH: f32 = 13.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// The bars, unless a call of ours up the stack has them borrowed (a message sent from inside ShowWindow, SetWindowPos, a menu).
@@ -376,7 +379,7 @@ impl Bar {
             // left: the ≡ menu
             let menu = R::new(6.0, MENU_Y, 32.0, MENU_H);
             plate(&ui, menu, Hit::Menu);
-            ui.icon(Icon::Menu, menu, T::icon(14.0));
+            ui.icon(Icon::Menu, menu, T::icon(GLYPH));
             rects.push((menu, Hit::Menu));
 
             // right: measure, then place from the right edge
@@ -388,18 +391,18 @@ impl Bar {
             let song_w = if s.media.has() { width_of(&s.media.title, T::ui(12.0)).min(120.0) } else { 0.0 };
             let media_w = if s.media.has() {
                 // border 1 + padding 8, icon, 6, song, prev/play/next (21 each, prev and next only when the player has them), padding 2, border 1
-                1.0 + 8.0 + 12.0 + 6.0 + song_w + 21.0 * (1.0 + s.media.prev as u8 as f32 + s.media.next as u8 as f32) + 2.0 + 1.0
+                1.0 + 8.0 + MEDIA_GLYPH + 6.0 + song_w + 21.0 * (1.0 + s.media.prev as u8 as f32 + s.media.next as u8 as f32) + 2.0 + 1.0
             } else {
                 0.0
             };
             let p = topbar::place(
                 wd,
                 &Widths {
-                    notif_content: 14.0 + 8.0 + clock_w,
+                    notif_content: GLYPH + 8.0 + clock_w,
                     status_content,
                     battery: battery_w,
                     media: media_w,
-                    chevron_content: 14.0,
+                    chevron_content: GLYPH,
                     tray_icons: bar_icons.len(),
                 },
             );
@@ -428,7 +431,7 @@ impl Bar {
             // the arrow, turned over while the flyout is open
             let chev = R::new(p.chevron.0, MENU_Y, p.chevron.1 - p.chevron.0, MENU_H);
             plate(&ui, chev, Hit::Chevron);
-            ui.icon(if s.open.2 { Icon::ChevronUp } else { Icon::ChevronDown }, chev, T::icon(14.0));
+            ui.icon(if s.open.2 { Icon::ChevronUp } else { Icon::ChevronDown }, chev, T::icon(GLYPH));
             rects.push((chev, Hit::Chevron));
             let cs = ui.to_screen(chev);
             chevron = RECT { left: cs.0, top: cs.1, right: cs.2, bottom: cs.3 };
@@ -439,14 +442,14 @@ impl Bar {
                 ui.fill(pill, 11.0, white(0x1C as f32 / 255.0));
                 ui.stroke(pill.inset(0.5), 11.0, white(0x22 as f32 / 255.0));
                 let mut x = pill.l + 1.0 + 8.0;
-                ui.icon(Icon::Music2, R::new(x, pill.t, 12.0, 22.0), T::icon(11.0).alpha(0.8));
-                x += 12.0 + 6.0;
+                ui.icon(Icon::Music2, R::new(x, pill.t, MEDIA_GLYPH, 22.0), T::icon(MEDIA_GLYPH).alpha(0.8));
+                x += MEDIA_GLYPH + 6.0;
                 ui.text(&s.media.title, R::new(x, pill.t, song_w, 22.0), T::ui(12.0));
                 x += song_w;
                 let mut small = |ui: &Ui, glyph: Icon, hit: Hit| {
                     let b = R::new(x, pill.t, 21.0, 22.0);
                     plate(ui, b, hit);
-                    ui.icon(glyph, b, T::icon(11.0));
+                    ui.icon(glyph, b, T::icon(MEDIA_GLYPH));
                     rects.push((b, hit));
                     x += 21.0;
                 };
@@ -477,10 +480,10 @@ impl Bar {
             // bell + clock: one button; while the panel is open the clock lives in it (big), so the bar's fades out
             let notif_r = R::new(p.notif.0, MENU_Y, p.notif.1 - p.notif.0, MENU_H);
             plate(&ui, notif_r, Hit::Notif);
-            let bell = R::new(notif_r.l + BTN_PAD, 0.0, 14.0, hd);
-            ui.icon(Icon::Bell, bell, T::icon(14.0).left());
+            let bell = R::new(notif_r.l + BTN_PAD, 0.0, GLYPH, hd);
+            ui.icon(Icon::Bell, bell, T::icon(GLYPH).left());
             if s.badge {
-                ui.dot(bell.r - 0.5, hd / 2.0 - 9.5 + 2.5, 3.5, D2D1_ACCENT());
+                ui.dot(bell.r - 0.5, (hd - GLYPH) / 2.0, 3.5, D2D1_ACCENT()); // on the bell's top right corner
             }
             ui.text(&s.clock, R::new(bell.r + 8.0, 0.0, clock_w, hd), T::ui(13.0).alpha(if s.open.1 { 0.0 } else { 1.0 }));
             rects.push((notif_r, Hit::Notif));

@@ -28,6 +28,24 @@ const BOTTOM: f32 = 24.0;
 const T_CARET: usize = 1;
 const GLIDE: u8 = 4;
 
+/// `DOMGLASS_SCROLL_TRACE` set: every wheel (with how long it waited in the queue) and every frame of a glide go to the log, on
+/// the performance counter a screen recorder can share.
+fn tracing() -> bool {
+    static ON: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *ON.get_or_init(|| std::env::var_os("DOMGLASS_SCROLL_TRACE").is_some())
+}
+
+/// The performance counter in seconds.
+fn qpc_s() -> f64 {
+    use windows::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
+    let (mut c, mut f) = (0i64, 1i64);
+    unsafe {
+        let _ = QueryPerformanceCounter(&mut c);
+        let _ = QueryPerformanceFrequency(&mut f);
+    }
+    c as f64 / f as f64
+}
+
 /// How many columns fit a sheet of `w` DIP (3 to 8).
 pub fn cols_for(w: f32) -> usize {
     (((w - 80.0) / CELL) as i32).clamp(3, 8) as usize
@@ -67,6 +85,9 @@ pub struct Launchpad {
     caret_on: bool,
     high: Option<u16>,
     icons: HashMap<(String, u32), Option<ID2D1Bitmap1>>,
+    /// one glide, for the log line at its end: frames, paint ms (sum, max), worst gap between frames (ms), frames that came
+    /// less than 2 ms after the one before (queued behind a slow paint)
+    stats: (u32, f32, f32, f32, u32),
 }
 
 thread_local! {
@@ -122,6 +143,7 @@ impl Launchpad {
             caret_on: true,
             high: None,
             icons: HashMap::new(),
+            stats: Default::default(),
         };
         let rc = Rc::new(RefCell::new(l));
         ui::register_panel(hwnd, rc.clone());
@@ -327,13 +349,35 @@ impl Panel for Launchpad {
             crate::anim::WM_FRAME => {
                 if self.gliding {
                     let now = Instant::now();
-                    let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
+                    let gap = now.duration_since(self.last_frame).as_secs_f32();
+                    let dt = gap.min(0.05);
                     self.last_frame = now;
                     self.scroll = ui::glide(self.scroll, self.target, dt);
                     if self.scroll == self.target {
                         self.gliding = false;
                     }
                     self.paint();
+                    if tracing() {
+                        log::info!("trace frame {:.4} {:.1}", qpc_s(), self.scroll);
+                    }
+                    let st = &mut self.stats;
+                    let ms = now.elapsed().as_secs_f32() * 1000.0;
+                    st.0 += 1;
+                    st.1 += ms;
+                    st.2 = st.2.max(ms);
+                    st.3 = st.3.max(gap * 1000.0);
+                    st.4 += (gap < 0.002) as u32;
+                    if !self.gliding {
+                        log::info!(
+                            "launchpad: glide {} frames, paint avg {:.1} max {:.1} ms, worst gap {:.1} ms, {} stale frames",
+                            st.0,
+                            st.1 / st.0 as f32,
+                            st.2,
+                            st.3,
+                            st.4
+                        );
+                        self.stats = Default::default();
+                    }
                 }
                 if !self.gliding {
                     crate::anim::frames_off_for(hwnd, GLIDE);
@@ -362,6 +406,10 @@ impl Panel for Launchpad {
             }
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
+                if tracing() {
+                    let waited = unsafe { windows::Win32::System::SystemInformation::GetTickCount().wrapping_sub(GetMessageTime() as u32) };
+                    log::info!("trace wheel {:.4} {delta} waited {waited} ms", qpc_s());
+                }
                 self.target = (if self.gliding { self.target } else { self.scroll } - delta * 1.2).clamp(0.0, self.max_scroll());
                 if !self.gliding {
                     self.gliding = true;

@@ -3,10 +3,10 @@
 
 /// Padding of a "Glass" button (C#: Padding 9,5): 9 each side.
 pub const BTN_PAD: f32 = 9.0;
-/// One tray icon on the bar (C#: Tray.View cellW 30, cellH 28, iconSize 16).
+/// One tray icon on the bar (C#: Tray.View cellW 30, cellH 28, iconSize 16; 18 here, 16 read too small).
 pub const TRAY_CELL_W: f32 = 30.0;
 pub const TRAY_CELL_H: f32 = 28.0;
-pub const TRAY_ICON: f32 = 16.0;
+pub const TRAY_ICON: f32 = 18.0;
 /// The bar's padding (C#: surface.Padding 6,0,6,0).
 pub const EDGE: f32 = 6.0;
 

@@ -223,10 +223,7 @@ pub fn pick(at: (i32, i32), corner: Corner, items: Vec<Entry>) -> Option<usize> 
             }
             break;
         }
-        unsafe {
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
-        }
+        crate::anim::dispatch(&msg);
     }
     done.get().flatten()
 }

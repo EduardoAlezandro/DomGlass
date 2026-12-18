@@ -8,16 +8,45 @@
 //! FRAME CLOCK. One thread for the process waits on the compositor (`DwmFlush`: returns at the next composition, i.e. vsync of
 //! the primary display) and posts `WM_FRAME` to every window that asked for frames. A window asks with [`frames_on`] when an
 //! animation starts and [`frames_off`] when it settles; with no window asking, the thread sleeps on a condvar and costs nothing.
+//! Every message loop of the UI thread hands its messages to [`dispatch`], which keeps the frames behind the user's input.
 
 use std::sync::{Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
 use windows::Win32::Graphics::Dwm::DwmFlush;
-use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+use windows::Win32::UI::WindowsAndMessaging::{
+    DispatchMessageW, MSG, PM_REMOVE, PeekMessageW, PostMessageW, TranslateMessage, WM_APP, WM_MOUSEFIRST, WM_MOUSELAST,
+};
 
 /// Posted to a window once per display frame while it asked for frames. wParam/lParam unused.
 pub const WM_FRAME: u32 = WM_APP + 0x2F0;
+
+/// How long a frame waits at most for the input queued before it (a pointer moving all the time must not hold the animation).
+const INPUT_FIRST: Duration = Duration::from_millis(3);
+
+/// Dispatches one message of a message loop (the main one, the menu's). Windows hands out posted messages before input, and the
+/// clock posts a frame at every composition (~3.6 ms with a 280 Hz monitor): a window whose frame takes longer than that (the
+/// Launchpad's grid, ~4 ms) always had the next frame waiting, so the wheel sat in the queue until the glide ended and then came
+/// in all at once, notches merged (a stall, then a jump). So before a frame: the mouse input already waiting, then this frame, and
+/// the frames for the same window that queued behind it are dropped (one frame, not a backlog; every animation steps by real time).
+/// Only the mouse: a key taken early would pass the WM_CHAR its predecessor already posted (a, Backspace typed fast would delete
+/// the letter before the a).
+pub fn dispatch(msg: &MSG) {
+    unsafe {
+        if msg.message == WM_FRAME {
+            let mut m = MSG::default();
+            let t0 = Instant::now();
+            while t0.elapsed() < INPUT_FIRST && PeekMessageW(&mut m, None, WM_MOUSEFIRST, WM_MOUSELAST, PM_REMOVE).as_bool() {
+                let _ = TranslateMessage(&m);
+                DispatchMessageW(&m);
+            }
+            while PeekMessageW(&mut m, Some(msg.hwnd), WM_FRAME, WM_FRAME, PM_REMOVE).as_bool() {}
+        }
+        let _ = TranslateMessage(msg);
+        DispatchMessageW(msg);
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Spring {
@@ -198,6 +227,50 @@ mod tests {
             assert!(frames < 10_000, "never settles");
         }
         (s.pos, peak, frames)
+    }
+
+    /// The wheel waiting in the queue goes before the frame, a key does not (its WM_CHAR order); a window that fell behind gets
+    /// one frame, not the backlog; another window's frame and other messages stay queued.
+    #[test]
+    fn a_frame_goes_after_the_mouse_and_once() {
+        use std::cell::RefCell;
+        use windows::Win32::Foundation::LRESULT;
+        use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+        use windows::Win32::UI::WindowsAndMessaging::*;
+        use windows::core::w;
+        thread_local!(static SEEN: RefCell<Vec<u32>> = const { RefCell::new(Vec::new()) });
+        unsafe extern "system" fn count(h: HWND, m: u32, w: WPARAM, l: LPARAM) -> LRESULT {
+            if m == WM_FRAME || m == WM_MOUSEWHEEL || m == WM_KEYDOWN {
+                SEEN.with_borrow_mut(|v| v.push(m));
+                return LRESULT(0);
+            }
+            unsafe { DefWindowProcW(h, m, w, l) }
+        }
+        unsafe {
+            let inst = GetModuleHandleW(None).unwrap();
+            let class = w!("DomGlass.Test.Frames");
+            RegisterClassW(&WNDCLASSW { lpfnWndProc: Some(count), hInstance: inst.into(), lpszClassName: class, ..Default::default() });
+            let make = || CreateWindowExW(Default::default(), class, w!(""), Default::default(), 0, 0, 0, 0, Some(HWND_MESSAGE), None, Some(inst.into()), None).unwrap();
+            let (a, b) = (make(), make());
+            for _ in 0..3 {
+                PostMessageW(Some(a), WM_FRAME, WPARAM(0), LPARAM(0)).unwrap();
+            }
+            PostMessageW(Some(b), WM_FRAME, WPARAM(0), LPARAM(0)).unwrap();
+            PostMessageW(Some(a), WM_APP + 1, WPARAM(0), LPARAM(0)).unwrap();
+            PostMessageW(Some(a), WM_KEYDOWN, WPARAM(0x41), LPARAM(0)).unwrap();
+            PostMessageW(Some(a), WM_MOUSEWHEEL, WPARAM(0xFF88_0000), LPARAM(0)).unwrap();
+            let mut msg = MSG::default();
+            assert!(PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool());
+            assert_eq!(msg.message, WM_FRAME);
+            dispatch(&msg);
+            assert_eq!(SEEN.with_borrow(|v| v.clone()), vec![WM_MOUSEWHEEL, WM_FRAME], "the wheel first, the key keeps its place, one frame");
+            assert!(PeekMessageW(&mut msg, Some(a), WM_KEYDOWN, WM_KEYDOWN, PM_REMOVE).as_bool(), "the key is still queued");
+            assert!(!PeekMessageW(&mut msg, Some(a), WM_FRAME, WM_FRAME, PM_REMOVE).as_bool(), "a's backlog is gone");
+            assert!(PeekMessageW(&mut msg, Some(b), WM_FRAME, WM_FRAME, PM_REMOVE).as_bool(), "b keeps its frame");
+            assert!(PeekMessageW(&mut msg, Some(a), WM_APP + 1, WM_APP + 1, PM_REMOVE).as_bool(), "other messages stay");
+            let _ = DestroyWindow(a);
+            let _ = DestroyWindow(b);
+        }
     }
 
     #[test]

@@ -664,7 +664,7 @@ pub fn get_clipboard(hwnd: HWND) -> Option<String> {
 
 /// One frame of the smooth scroll (C#: SmoothScroll): the wheel sets the target, every frame eases toward it with a speed cap.
 pub fn glide(cur: f32, target: f32, dt: f32) -> f32 {
-    let step = ((target - cur) * (1.0 - (-dt * 9.0).exp())).clamp(-3600.0 * dt, 3600.0 * dt);
+    let step = ((target - cur) * (1.0 - (-dt * 24.0).exp())).clamp(-9000.0 * dt, 9000.0 * dt);
     let next = cur + step;
     if (target - next).abs() < 0.4 { target } else { next }
 }
@@ -748,7 +748,14 @@ mod tests {
         }
         assert_eq!(cur, target);
         assert_eq!(glide(5.0, 5.2, 0.016), 5.2, "close enough snaps");
-        assert!(glide(0.0, 1_000_000.0, 0.01) <= 36.0, "speed is capped");
+        assert!(glide(0.0, 1_000_000.0, 0.01) <= 90.0, "speed is capped");
+        // a wheel notch (144 DIP) is 90% there within 100 ms at 120 Hz (the old rate, 9/s, took 31 frames: felt laggy)
+        let (mut cur, mut frames) = (0.0, 0);
+        while cur < 0.9 * 144.0 {
+            cur = glide(cur, 144.0, 1.0 / 120.0);
+            frames += 1;
+        }
+        assert!(frames <= 12, "90% after {frames} frames");
     }
 
     #[test]

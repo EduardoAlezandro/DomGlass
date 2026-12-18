@@ -488,6 +488,7 @@ fn apply(n: Notify) -> bool {
             NIM_DELETE => {
                 if let Some(at) = at {
                     let old = m.icons.remove(at);
+                    log::info!("tray: {} left (NIM_DELETE)", old.key());
                     unsafe {
                         let _ = DestroyIcon(HICON(old.hicon as *mut _));
                     }
@@ -496,6 +497,7 @@ fn apply(n: Notify) -> bool {
             NIM_ADD | NIM_MODIFY => {
                 let at = at.unwrap_or_else(|| {
                     let (path, pid) = exe_of(hwnd);
+                    log::info!("tray: icon from {path} ({})", if n.message == NIM_ADD { "add" } else { "modify" });
                     m.icons.push(Icon { hwnd, uid: n.uid, guid: if uses_guid { n.guid } else { [0; 16] }, callback: 0, version: 0, hidden: false, hicon: 0, tip: String::new(), path, pid, img: None });
                     m.icons.len() - 1
                 });
@@ -534,6 +536,7 @@ fn apply(n: Notify) -> bool {
         let gone = dead(&m.icons.iter().map(|i| (i.hwnd, i.hidden)).collect::<Vec<_>>());
         for k in gone.into_iter().rev() {
             let old = m.icons.remove(k);
+            log::info!("tray: {} left (replaced by a newer icon of its window)", old.key());
             unsafe {
                 let _ = DestroyIcon(HICON(old.hicon as *mut _));
             }
@@ -567,13 +570,37 @@ pub fn start_host() -> Result<()> {
         if RegisterClassW(&wc) == 0 {
             return Err(windows::core::Error::from_thread());
         }
-        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW, w!("Shell_TrayWnd"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(hi.into()), None)?;
+        // Topmost: Shell_NotifyIcon finds the host with FindWindow, which returns the first Shell_TrayWnd in z-order, and explorer's
+        // (hidden but still alive) taskbar is topmost. A plain popup sits behind it and every icon goes to explorer.
+        let hwnd = CreateWindowExW(WS_EX_TOOLWINDOW | WS_EX_TOPMOST, w!("Shell_TrayWnd"), w!(""), WS_POPUP, 0, 0, 1, 1, None, None, Some(hi.into()), None)?;
         HOST.set(hwnd.0 as isize);
-        let created = RegisterWindowMessageW(w!("TaskbarCreated"));
-        let _ = PostMessageW(Some(HWND_BROADCAST), created, WPARAM(0), LPARAM(0));
+        claim_host(hwnd);
     }
     log::info!("tray: host on, Shell_TrayWnd created");
     Ok(())
+}
+
+/// Puts the host first among the `Shell_TrayWnd`s and asks every app to send its icons again.
+/// Explorer's own taskbar goes to HWND_BOTTOM, which also drops its topmost flag (ManagedShell's SetWindowsTrayBottommost): it is
+/// hidden anyway, and otherwise it re-asserts topmost now and then, takes the icons back and every app re-sends them in a loop.
+fn claim_host(hwnd: HWND) {
+    unsafe {
+        let mut h = HWND::default();
+        while let Ok(t) = FindWindowExW(None, Some(h), w!("Shell_TrayWnd"), None) {
+            if t != hwnd {
+                let _ = SetWindowPos(t, Some(HWND_BOTTOM), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+            }
+            h = t;
+        }
+        let _ = SetWindowPos(hwnd, Some(HWND_TOPMOST), 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        let created = RegisterWindowMessageW(w!("TaskbarCreated"));
+        let _ = PostMessageW(Some(HWND_BROADCAST), created, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// True when `FindWindow("Shell_TrayWnd")`, the lookup `Shell_NotifyIcon` does, lands on our host.
+fn host_is_first(h: isize) -> bool {
+    unsafe { FindWindowW(w!("Shell_TrayWnd"), None) }.is_ok_and(|f| f.0 as isize == h)
 }
 
 /// The host leaves: apps that sent their icons here send them again to whoever owns the taskbar now (explorer), through the same
@@ -593,9 +620,21 @@ pub fn stop_host() {
 
 /// Every 500 ms: icons whose window is gone leave (explorer does the same).
 pub fn tick() {
+    // explorer re-asserts its taskbar as topmost (restart, display change): take the place back, or new icons go to it
+    let h = HOST.get();
+    if h != 0 && !host_is_first(h) {
+        log::warn!("tray: explorer's Shell_TrayWnd came first, claiming the host back");
+        claim_host(HWND(h as *mut _));
+    }
     let changed = MODEL.with_borrow_mut(|m| {
         let before = m.icons.len();
-        m.icons.retain(|i| i.hwnd == 0 || unsafe { IsWindow(Some(HWND(i.hwnd as *mut _))).as_bool() });
+        m.icons.retain(|i| {
+            let alive = i.hwnd == 0 || unsafe { IsWindow(Some(HWND(i.hwnd as *mut _))).as_bool() };
+            if !alive {
+                log::info!("tray: {} left (its window is gone)", i.key());
+            }
+            alive
+        });
         m.icons.len() != before
     });
     if changed {

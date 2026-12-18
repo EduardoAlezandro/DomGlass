@@ -56,7 +56,7 @@ use std::time::Instant;
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx};
 use windows::Win32::System::Threading::GetCurrentThreadId;
 use windows::Win32::UI::HiDpi::{DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetProcessDpiAwarenessContext};
-use windows::Win32::UI::WindowsAndMessaging::{DispatchMessageW, GetMessageW, MSG, SetTimer, TranslateMessage, WM_TIMER};
+use windows::Win32::UI::WindowsAndMessaging::{GetMessageW, MSG, SetTimer, WM_TIMER};
 
 struct FileLog(std::sync::Mutex<std::fs::File>);
 
@@ -184,8 +184,7 @@ fn main() {
                     continue;
                 }
             }
-            let _ = TranslateMessage(&msg);
-            DispatchMessageW(&msg);
+            anim::dispatch(&msg);
         }
     }
     previews::close_all();

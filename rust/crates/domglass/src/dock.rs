@@ -24,12 +24,10 @@ use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::anim::{self, Clock, Spring};
 use crate::bar::Gfx;
-use crate::lucide::{self, Icon};
+use crate::lucide::Icon;
 use crate::logic::{self, Click, DOCK_DIP, DOCK_GAP, DOCK_PAD, ICON, ITEM_W, Rect};
 use crate::{launchpad, previews, settings, winlist};
 
-/// The Launchpad tile's grid icon, in DIP (the Segoe glyph it replaces was drawn at 26).
-const LAUNCHPAD_GLYPH: f32 = 26.0;
 const CLASS: PCWSTR = w!("DomGlass.Dock");
 const HOVER_TIMER: usize = 1;
 /// Room above the glass (DIP) for an icon that grows under the pointer or bounces while its app starts; the window is that much
@@ -476,24 +474,20 @@ impl Dock {
                 let edge = ox + DOCK_PAD + ITEM_W * if d.to > d.from { d.to + 1 } else { d.to } as f32;
                 dc.FillRectangle(&D2D_RECT_F { left: edge - 1.0, top: oy + top, right: edge + 1.0, bottom: oy + top + ICON }, &accent);
             }
-            // separator, then the Launchpad tile: accent square with 3x3 dots
+            // separator, then the Launchpad tile: a pane of frosted glass with the grid (launchpad_icon)
             let sx = ox + DOCK_PAD + ITEM_W * self.items.len() as f32 + 6.0;
             white.SetOpacity(0.25);
             dc.FillRectangle(&D2D_RECT_F { left: sx, top: oy + 14.0, right: sx + 1.0, bottom: oy + 50.0 }, &white);
-            let (tile, _) = moved(sx + 7.0, self.fx.get(TILE));
-            let k = (tile.right - tile.left) / ICON;
-            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tile, radiusX: 8.0 * k, radiusY: 8.0 * k }, &accent);
-            // ponytail: the C# tile is an accent gradient with 3x3 drawn dots; flat with the Lucide layout-grid here
-            white.SetOpacity(0.95);
-            let cell = tile;
-            let side = LAUNCHPAD_GLYPH * k;
-            let glyph = D2D_RECT_F {
-                left: (cell.left + cell.right - side) / 2.0,
-                top: (cell.top + cell.bottom - side) / 2.0,
-                right: (cell.left + cell.right + side) / 2.0,
-                bottom: (cell.top + cell.bottom + side) / 2.0,
-            };
-            lucide::draw(&dc, Icon::LayoutGrid, glyph, &white);
+            let (tile, alpha) = moved(sx + 7.0, self.fx.get(TILE));
+            if !self.icons.contains_key(TILE) {
+                self.icons.insert(TILE.to_string(), launchpad_icon(&dc, (ICON * self.scale).round() as u32, dpi));
+            }
+            if let Some(Some(b)) = self.icons.get(TILE) {
+                if let Err(e) = glow_and_reflection(&dc, b, tile, oy + DOCK_DIP, alpha) {
+                    log::warn!("dock: glow: {e}");
+                }
+                dc.DrawBitmap(b, Some(&tile), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+            }
             surface.EndDraw()?;
             self.gfx.dcomp.Commit()?;
         }
@@ -925,6 +919,57 @@ fn icon_bitmap(dc: &ID2D1DeviceContext, exe: &str, px: u32, dpi: f32) -> Option<
             ..Default::default()
         };
         dc.CreateBitmap(D2D_SIZE_U { width: px, height: px }, Some(pixels.as_ptr() as *const _), px * 4, &props).ok()
+    }
+}
+
+/// The Launchpad tile as an app icon: a pane of frosted glass (white veil brighter at the top, a rim that catches the light
+/// above) with Lucide's layout-grid in a thin white line. No accent colour: it sits on the dock's glass like part of it. Drawn
+/// once into a bitmap so it gets the same glow, reflection, lift and bounce as the app icons beside it.
+fn launchpad_icon(dc: &ID2D1DeviceContext, px: u32, dpi: f32) -> Option<ID2D1Bitmap1> {
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, ID2D1Brush,
+    };
+    use windows::core::Interface;
+    use windows_numerics::Vector2;
+    let white = |a: f32| D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a };
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let bmp = dc.CreateBitmap(D2D_SIZE_U { width: px, height: px }, None, 0, &props).ok()?;
+        let old = dc.GetTarget().ok();
+        dc.SetTarget(&bmp);
+        dc.Clear(Some(&white(0.0)));
+        let squircle = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: 0.5, top: 0.5, right: ICON - 0.5, bottom: ICON - 0.5 }, radiusX: 9.0, radiusY: 9.0 };
+        // top to bottom, (position, alpha)
+        let down = |stops: &[(f32, f32)]| -> Result<ID2D1Brush> {
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: white(a) }).collect();
+            let coll = (**dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            dc.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: 0.0 }, endPoint: Vector2 { X: 0.0, Y: ICON } },
+                None,
+                &coll,
+            )?
+            .cast()
+        };
+        let drawn = (|| -> Result<()> {
+            // the veil: a sheen on the upper half, then an even frost
+            dc.FillRoundedRectangle(&squircle, &down(&[(0.0, 0.30), (0.48, 0.14), (1.0, 0.09)])?);
+            // the rim: bright where the light falls, almost gone at the bottom
+            dc.DrawRoundedRectangle(&squircle, &down(&[(0.0, 0.62), (0.5, 0.22), (1.0, 0.12)])?, 1.0, None);
+            let side = 20.0;
+            let o = (ICON - side) / 2.0;
+            let glyph = dc.CreateSolidColorBrush(&white(0.95), None)?;
+            crate::lucide::draw(dc, Icon::LayoutGrid, D2D_RECT_F { left: o, top: o, right: o + side, bottom: o + side }, &glyph);
+            Ok(())
+        })();
+        dc.SetTarget(old.as_ref());
+        drawn.ok().map(|_| bmp)
     }
 }
 
