@@ -43,6 +43,7 @@ mod panel;
 mod pop;
 mod sys;
 mod topbar;
+mod tip;
 mod tray;
 mod draw;
 mod winlist;
@@ -190,6 +191,7 @@ fn main() {
     launchpad::close_all();
     settings_win::close_all();
     genie::close_all();
+    tip::close_all();
     dock::close_all();
     panel::close_all();
     tray::stop_host();

@@ -110,6 +110,8 @@ pub struct Dock {
     fx: HashMap<String, Fx>,
     /// pointer x over the glass, DIP from its left edge
     pointer: Option<f32>,
+    /// the apps' names for the label over the icon, read once (the exe's description)
+    names: HashMap<String, String>,
     last_near: Instant,
     accent: D2D1_COLOR_F,
     /// slot and x (px) of the button press, until release
@@ -235,6 +237,7 @@ impl Dock {
             clock: Clock::new(),
             fx: HashMap::new(),
             pointer: None,
+            names: HashMap::new(),
             last_near: Instant::now(),
             accent: accent(),
             press: None,
@@ -548,6 +551,7 @@ impl Dock {
         if y_px < self.head_px() {
             return; // the room above the glass is not the dock
         }
+        crate::tip::hide();
         let n = self.items.len();
         let key = match logic::slot_at(x_px as f32 / self.scale, n) {
             Some(i) if i < n => self.items[i].exe.clone(),
@@ -679,12 +683,16 @@ impl Dock {
             && !self.quiet
             && self.rest.1.elapsed().as_millis() >= REST_MS
         {
+            crate::tip::hide();
             self.show_preview(i, false);
         }
     }
 
     fn slide(&mut self, show: bool) {
         self.shown = show;
+        if !show {
+            crate::tip::hide();
+        }
         let to = if show { self.shown_y() } else { self.monitor.b };
         // up with a little give, down without (it would bounce out of sight anyway)
         (self.y.response, self.y.damping) = if show { anim::BOUNCY } else { (0.3, 1.0) };
@@ -713,7 +721,27 @@ impl Dock {
                 f.lift.to(t);
             }
         }
+        self.label();
         self.animate();
+    }
+
+    /// The name of the app under the pointer, over its icon (macOS); none while pressing, dragging or showing its windows.
+    fn label(&mut self) {
+        let n = self.items.len();
+        let slot = self.pointer.filter(|_| self.press.is_none() && !previews::is_open()).and_then(|x| logic::slot_at(x, n));
+        let Some(i) = slot else {
+            crate::tip::hide();
+            return;
+        };
+        let name = match self.items.get(i) {
+            Some(it) => self.names.entry(it.exe.clone()).or_insert_with(|| crate::search::display_name(&it.exe)).clone(),
+            None => "Launchpad".to_string(),
+        };
+        let s = self.scale;
+        let centre = DOCK_PAD + ITEM_W * i as f32 + ITEM_W / 2.0 + if i == n { logic::SEP_W } else { 0.0 };
+        let cx = self.x + (centre * s).round() as i32;
+        let bottom = self.cur_y + self.head_px() - (6.0 * s).round() as i32;
+        crate::tip::show(&name, cx, bottom, s);
     }
 
     /// Asks for display frames until everything is at rest.

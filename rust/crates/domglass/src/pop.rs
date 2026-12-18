@@ -33,6 +33,7 @@ pub const SEARCH: Style = Style { anchor: (0.5, 0.25), from: 0.94 };
 pub const LAUNCHPAD: Style = Style { anchor: (0.5, 0.5), from: 1.06 };
 pub const DIALOG: Style = Style { anchor: (0.5, 0.5), from: 0.94 };
 pub const PREVIEW: Style = Style { anchor: (0.5, 1.0), from: 0.86 };
+pub const TIP: Style = Style { anchor: (0.5, 1.0), from: 0.8 };
 
 /// The frame clock's id of this animation (the window's content may animate too).
 const POP: u8 = 1;
