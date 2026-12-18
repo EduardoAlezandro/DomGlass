@@ -62,9 +62,20 @@ pub enum Corner {
     BottomLeft,
 }
 
+/// A label and its shortcut: "Copiar\tCtrl+C" (the Win32 menu convention) shows "Ctrl+C" dimmed at the right.
+pub fn split(label: &str) -> (&str, &str) {
+    label.split_once('\t').unwrap_or((label, ""))
+}
+
 /// The menu's size in DIP.
 pub fn size(items: &[Entry]) -> (f32, f32) {
-    let text = items.iter().map(|e| ui::text_width(&e.label, LABEL)).fold(0.0, f32::max);
+    let text = items
+        .iter()
+        .map(|e| {
+            let (l, k) = split(&e.label);
+            ui::text_width(l, LABEL) + if k.is_empty() { 0.0 } else { 28.0 + ui::text_width(k, LABEL) }
+        })
+        .fold(0.0, f32::max);
     ((PAD + 8.0 + 30.0 + text + 24.0 + PAD).max(200.0).ceil(), (2.0 * PAD + items.iter().map(Entry::h).sum::<f32>()).ceil())
 }
 
@@ -268,7 +279,12 @@ impl Menu {
                 if let Some(icon) = e.icon {
                     c.icon(icon, ICON, R::new(PAD + 8.0, y, 22.0, ROW), if e.enabled { white(0xE0) } else { white(0x55) });
                 }
-                c.text(&e.label, LABEL, R::new(PAD + 8.0 + 30.0, y, w - 2.0 * PAD - 46.0, ROW), ink);
+                let (label, keys) = split(&e.label);
+                let row = R::new(PAD + 8.0 + 30.0, y, w - 2.0 * PAD - 46.0, ROW);
+                c.text(label, LABEL, row, ink);
+                if !keys.is_empty() {
+                    c.text(keys, Style { align: Align::Right, ..LABEL }, row, white(if e.enabled { 0x80 } else { 0x40 }));
+                }
             }
         });
         if let Err(e) = r {
@@ -345,6 +361,12 @@ pub fn close_all() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_tab_splits_label_and_shortcut() {
+        assert_eq!(split("Copiar\tCtrl+C"), ("Copiar", "Ctrl+C"));
+        assert_eq!(split("Sair"), ("Sair", ""));
+    }
 
     fn sample() -> Vec<Entry> {
         vec![item(1, "Um", None), disabled(2, "Dois", None), sep(), item(3, "Três", Some(Icon::X))]

@@ -886,7 +886,7 @@ pub fn toggle() {
 
 /// Screenshots without touching the mouse or the keyboard (debug builds only): the test instance is started with
 /// `DOMGLASS_EXPLORER_DEMO=<folder>|<step>` and `--open explorer` shows that state. Steps: `grid`, `ql` (Quick Look on the first
-/// picture), `slide` (the transition into the first subfolder, held at its middle).
+/// picture), `slide` (the transition into the first subfolder, held at its middle), `menu` (the context menu of the first item).
 #[cfg(debug_assertions)]
 fn demo(e: &mut Explorer) -> bool {
     let Ok(d) = std::env::var("DOMGLASS_EXPLORER_DEMO") else { return false };
@@ -907,6 +907,16 @@ fn demo(e: &mut Explorer) -> bool {
                 e.v.slide.snap(0.45);
                 e.v.slide.to(0.45);
             }
+        }
+        "menu" => {
+            e.v.sel.only(0);
+            e.paint();
+            // inside the window, never where the pointer is (another monitor, maybe)
+            let mut r = windows::Win32::Foundation::RECT::default();
+            unsafe {
+                let _ = GetWindowRect(e.v.hwnd, &mut r);
+            }
+            e.context_menu(true, (r.left + (r.right - r.left) / 2, r.top + (r.bottom - r.top) / 3));
         }
         _ => {}
     }
@@ -1457,7 +1467,8 @@ impl Explorer {
         }
     }
 
-    fn context_menu(&mut self, on_item: bool) {
+    /// The right-click menu at `at` (screen px).
+    fn context_menu(&mut self, on_item: bool, at: (i32, i32)) {
         const OPEN: usize = 1;
         const LOOK: usize = 2;
         const RENAME: usize = 3;
@@ -1469,36 +1480,27 @@ impl Explorer {
         const PATH: usize = 9;
         const WINDOWS: usize = 10;
         let can_paste = unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_HDROP) }.is_ok();
-        let cmd = unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            let add = |id: usize, text: &str, on: bool| {
-                let _ = AppendMenuW(menu, MF_STRING | if on { MF_ENABLED } else { MF_GRAYED }, id, &HSTRING::from(text));
-            };
-            let sep = || {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            };
-            if on_item {
-                add(OPEN, "Abrir\tEnter", true);
-                add(LOOK, "Visualização rápida\tEspaço", self.v.sel.set.len() == 1);
-                sep();
-                add(RENAME, "Renomear\tF2", self.v.sel.set.len() == 1);
-                add(COPY, "Copiar\tCtrl+C", true);
-                add(CUT, "Recortar\tCtrl+X", true);
-                add(PASTE, "Colar\tCtrl+V", can_paste);
-                add(TRASH, "Mover para a Lixeira\tDelete", true);
-                sep();
-            } else {
-                add(PASTE, "Colar\tCtrl+V", can_paste);
-                add(NEW, "Nova pasta\tCtrl+Shift+N", true);
-                sep();
-            }
-            add(PATH, "Copiar caminho", true);
-            add(WINDOWS, "Abrir no Explorer do Windows", true);
-            let p = ui::cursor();
-            let c = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON, p.x, p.y, Some(0), self.v.hwnd, None);
-            let _ = DestroyMenu(menu);
-            c.0 as usize
-        };
+        use crate::menu::{disabled, item, sep};
+        let on = |id: usize, text: &str, icon: Icon, ok: bool| if ok { item(id, text, Some(icon)) } else { disabled(id, text, Some(icon)) };
+        let one = self.v.sel.set.len() == 1;
+        let mut items = Vec::new();
+        if on_item {
+            items.extend([
+                item(OPEN, "Abrir\tEnter", Some(Icon::FolderOpen)),
+                on(LOOK, "Visualização rápida\tEspaço", Icon::Eye, one),
+                sep(),
+                on(RENAME, "Renomear\tF2", Icon::Pencil, one),
+                item(COPY, "Copiar\tCtrl+C", Some(Icon::Copy)),
+                item(CUT, "Recortar\tCtrl+X", Some(Icon::Scissors)),
+                on(PASTE, "Colar\tCtrl+V", Icon::ClipboardPaste, can_paste),
+                item(TRASH, "Mover para a Lixeira\tDelete", Some(Icon::Trash2)),
+                sep(),
+            ]);
+        } else {
+            items.extend([on(PASTE, "Colar\tCtrl+V", Icon::ClipboardPaste, can_paste), item(NEW, "Nova pasta\tCtrl+Shift+N", Some(Icon::FolderPlus)), sep()]);
+        }
+        items.extend([item(PATH, "Copiar caminho", Some(Icon::Link)), item(WINDOWS, "Abrir no Explorer do Windows", Some(Icon::ExternalLink))]);
+        let cmd = crate::menu::pick(at, crate::menu::Corner::TopLeft, items).unwrap_or(0);
         match cmd {
             OPEN => self.open_selected(),
             LOOK => self.toggle_ql(),
@@ -1750,7 +1752,8 @@ impl Explorer {
             self.v.sel.clear();
         }
         self.paint();
-        self.context_menu(on.is_some());
+        let p = ui::cursor();
+        self.context_menu(on.is_some(), (p.x, p.y));
         self.paint();
     }
 
@@ -1968,14 +1971,16 @@ impl View {
         let s = self.slide.pos;
         let dx = s * 36.0;
         let alpha = (1.0 - s.abs()).clamp(0.0, 1.0);
-        c.clip(R::new(g.side.right() + 1.0, TOP_H, w - g.side.right() - 1.0, g.foot_line - TOP_H));
+        // the bottom edge dissolves while there is more below (the column header at the top stays crisp)
+        let below = (max_scroll(self) - self.scroll).clamp(0.0, 28.0);
+        let layered = c.fade_clip(R::new(g.side.right() + 1.0, TOP_H, w - g.side.right() - 1.0, g.foot_line - TOP_H), 0.0, below);
         c.fade(alpha);
         match self.mode {
             Mode::List => self.draw_list(c, &g, dx),
             Mode::Grid => self.draw_grid(c, &g, dx),
         }
         c.unfade();
-        c.unclip();
+        c.unfade_clip(layered);
         self.draw_foot(c, &g, w);
         c.outline(full, RADIUS, white(0x40), 1.0);
         if self.ql.pos > 0.004 {

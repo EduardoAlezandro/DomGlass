@@ -22,6 +22,7 @@ NAMES = sorted(
     contrast download ethernet-port file file-text folder hard-drive house image layout-grid list lock log-out menu monitor
     moon music music-2 pause pin pin-off plane play power rotate-ccw search settings skip-back skip-forward sun video
     volume-1 volume-2 volume-x wifi wifi-off x zap
+    clipboard-paste copy external-link eye folder-open folder-plus link pencil scissors trash-2
     """.split()
 )
 
