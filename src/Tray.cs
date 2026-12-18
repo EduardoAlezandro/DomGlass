@@ -23,27 +23,48 @@ static class Tray
     // ponytail: Identifier is the icon's GUID or exe path + id; an app that changes both between runs loses its slot.
     static string Key(NotifyIcon i) => i.Identifier ?? i.Path ?? i.Title ?? "";
 
+    /// Split of Sorted: icons shown on the bar, and icons kept inside the arrow (the flyout).
+    public static readonly System.Collections.ObjectModel.ObservableCollection<NotifyIcon> OnBar = new(), InArrow = new();
+    static readonly HashSet<string> Hidden = new(App.Config.TrayHidden, StringComparer.OrdinalIgnoreCase);
+    /// True while an icon is being dragged, so the flyout doesn't close when the mouse leaves it.
+    public static bool Dragging;
+
     static void Sync()
     {
         var src = Icons?.ToList() ?? new();
+        int known = Order.Count;
         foreach (var i in src) if (Settings.Rank(Order, Key(i)) == int.MaxValue) Order.Add(Key(i));
+        if (Order.Count != known) { App.Config.TrayOrder = new List<string>(Order); App.Config.Save(); } // first-seen order survives a restart
         var want = Settings.SortBy(src, Key, Order);
-        for (int k = Sorted.Count - 1; k >= 0; k--) if (!want.Contains(Sorted[k])) Sorted.RemoveAt(k);
+        Mirror(Sorted, want);
+        Mirror(OnBar, want.Where(i => !Hidden.Contains(Key(i))).ToList());
+        Mirror(InArrow, want.Where(i => Hidden.Contains(Key(i))).ToList());
+    }
+
+    /// Updates target in place (insert, remove, move) so the views keep their containers and don't flicker.
+    static void Mirror(System.Collections.ObjectModel.ObservableCollection<NotifyIcon> target, List<NotifyIcon> want)
+    {
+        for (int k = target.Count - 1; k >= 0; k--) if (!want.Contains(target[k])) target.RemoveAt(k);
         for (int k = 0; k < want.Count; k++)
         {
-            int at = Sorted.IndexOf(want[k]);
-            if (at < 0) Sorted.Insert(k, want[k]); else if (at != k) Sorted.Move(at, k);
+            int at = target.IndexOf(want[k]);
+            if (at < 0) target.Insert(k, want[k]); else if (at != k) target.Move(at, k);
         }
     }
 
-    /// Drag to reorder: icon goes to index among the shown icons; saved for next time.
-    public static void MoveTo(NotifyIcon icon, int index)
+    /// Drag and drop: icon goes to index on the bar (toBar) or inside the arrow; both choices are saved.
+    public static void MoveTo(NotifyIcon icon, int index, bool toBar)
     {
-        var seq = Sorted.Where(i => i != icon).Select(Key).ToList();
-        seq.Insert(Math.Clamp(index, 0, seq.Count), Key(icon));
+        var key = Key(icon);
+        if (toBar) Hidden.Remove(key); else Hidden.Add(key);
+        var target = (toBar ? OnBar : InArrow).Where(i => i != icon).Select(Key).ToList();
+        target.Insert(Math.Clamp(index, 0, target.Count), key);
+        var other = (toBar ? InArrow : OnBar).Where(i => i != icon).Select(Key);
+        var seq = (toBar ? target.Concat(other) : other.Concat(target)).ToList();
         Order.RemoveAll(o => seq.Contains(o, StringComparer.OrdinalIgnoreCase));
         Order.InsertRange(0, seq);
         App.Config.TrayOrder = new List<string>(Order);
+        App.Config.TrayHidden = Hidden.ToList();
         App.Config.Save();
         Sync();
     }
@@ -64,9 +85,12 @@ static class Tray
     public static void Stop() { try { shell?.Dispose(); } catch { } shell = null; }
 
     /// The tray icons as a strip (top bar) or a grid (flyout). Clicks go to the owning app; left-press and drag moves the icon.
-    public static ItemsControl View(bool wrap, double cellW, double cellH, double iconSize)
+    /// bar: the icons on the bar (a strip); otherwise the icons inside the arrow (a grid). Dropping an icon here moves it here.
+    public static ItemsControl View(bool bar, double cellW, double cellH, double iconSize)
     {
-        var items = new ItemsControl { ItemsSource = Sorted, AllowDrop = true, Background = System.Windows.Media.Brushes.Transparent };
+        bool wrap = !bar;
+        var source = bar ? OnBar : InArrow;
+        var items = new ItemsControl { ItemsSource = source, AllowDrop = true, Background = System.Windows.Media.Brushes.Transparent, MinWidth = bar ? 14 : 0 };
         items.ItemsPanel = (ItemsPanelTemplate)XamlReader.Parse($"""
             <ItemsPanelTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">{(wrap ? "<WrapPanel />" : "<StackPanel Orientation=\"Horizontal\" />")}</ItemsPanelTemplate>
             """);
@@ -113,8 +137,9 @@ static class Tray
                 if (Math.Abs(now.X - p.At.X) < 6 && Math.Abs(now.Y - p.At.Y) < 6) return;
                 press = null;
                 p.El.Opacity = 0.35;
+                Dragging = true;
                 try { DragDrop.DoDragDrop(p.El, new DataObject(typeof(NotifyIcon), p.Icon), DragDropEffects.Move); }
-                finally { p.El.Opacity = 1; }
+                finally { p.El.Opacity = 1; Dragging = false; }
                 return;
             }
             if (Hit(e) is var (icon, fe)) Send(fe, icon, (i, m) => i.IconMouseMove(m));
@@ -126,14 +151,15 @@ static class Tray
             if (e.Data.GetData(typeof(NotifyIcon)) is not NotifyIcon icon) return;
             var at = e.GetPosition(items);
             int index = 0;
-            for (int k = 0; k < Sorted.Count; k++)
+            for (int k = 0; k < source.Count; k++)
             {
-                if (Sorted[k] == icon || items.ItemContainerGenerator.ContainerFromIndex(k) is not FrameworkElement c) continue;
+                if (source[k] == icon || items.ItemContainerGenerator.ContainerFromIndex(k) is not FrameworkElement c) continue;
                 var mid = c.TranslatePoint(new Point(c.ActualWidth / 2, c.ActualHeight / 2), items);
                 // Reading order: rows above, or same row and left of the drop point.
                 if (mid.Y < at.Y - c.ActualHeight / 2 || (Math.Abs(mid.Y - at.Y) <= c.ActualHeight / 2 && mid.X < at.X)) index++;
             }
-            MoveTo(icon, index);
+            MoveTo(icon, index, bar);
+            e.Handled = true;
         };
         return items;
     }
@@ -157,6 +183,7 @@ sealed class TrayFlyout : GlassPopup
 {
     static TrayFlyout? instance;
     public static event Action<bool>? OpenChanged;
+    public static bool IsOpen => instance?.IsVisible == true;
     public static void Toggle()
     {
         instance ??= new TrayFlyout();
@@ -165,11 +192,11 @@ sealed class TrayFlyout : GlassPopup
 
     const int Cols = 4;
     const double Cell = 44, W = Cols * Cell + 16 + 2; // exact columns + padding + rim: no empty extra column
-    readonly ItemsControl items = Tray.View(wrap: true, cellW: 44, cellH: 40, iconSize: 20);
+    readonly ItemsControl items = Tray.View(bar: false, cellW: 44, cellH: 40, iconSize: 20);
     readonly System.Windows.Threading.DispatcherTimer watch = new() { Interval = TimeSpan.FromMilliseconds(100) };
     [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
     [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string? name);
-    readonly TextBlock empty = new() { Text = "Nenhum app em segundo plano", Opacity = 0.55, Margin = new Thickness(14), TextWrapping = TextWrapping.Wrap };
+    readonly TextBlock empty = new() { Text = "Arraste ícones da barra para cá para guardá-los aqui", Opacity = 0.55, Margin = new Thickness(14), TextWrapping = TextWrapping.Wrap };
 
     TrayFlyout()
     {
@@ -184,7 +211,7 @@ sealed class TrayFlyout : GlassPopup
         watch.Tick += (_, _) =>
         {
             bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
-            if (!down || IsMouseOver || FindWindow("#32768", null) != IntPtr.Zero) return;
+            if (!down || IsMouseOver || Tray.Dragging || FindWindow("#32768", null) != IntPtr.Zero) return;
             Dismiss();
         };
         IsVisibleChanged += (_, _) => { if (IsVisible) watch.Start(); else watch.Stop(); };
@@ -193,13 +220,19 @@ sealed class TrayFlyout : GlassPopup
         var root = new StackPanel();
         root.Children.Add(items);
         root.Children.Add(empty);
+        // Dropping anywhere on the flyout (also when it is empty) puts the icon inside the arrow, at the end.
+        root.AllowDrop = true;
+        root.Background = System.Windows.Media.Brushes.Transparent;
+        root.DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(typeof(NotifyIcon)) ? DragDropEffects.Move : DragDropEffects.None; e.Handled = true; };
+        root.Drop += (_, e) => { if (e.Data.GetData(typeof(NotifyIcon)) is NotifyIcon icon) Tray.MoveTo(icon, int.MaxValue, toBar: false); };
+        Tray.InArrow.CollectionChanged += (_, _) => empty.Visibility = Tray.InArrow.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         Content = ShellWindow.Surface(root, 8);
         IsVisibleChanged += (_, _) => OpenChanged?.Invoke(IsVisible);
     }
 
     void Open()
     {
-        empty.Visibility = items.Items.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
+        empty.Visibility = Tray.InArrow.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         var (wa, s) = UnderMouse();
         var c = (UIElement)Content;
         c.Measure(new Size(W, double.PositiveInfinity));

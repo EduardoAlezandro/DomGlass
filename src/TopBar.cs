@@ -39,6 +39,11 @@ sealed class TopBar : ShellWindow
         var turn = new RotateTransform();
         chevron.RenderTransformOrigin = new Point(0.5, 0.5);
         chevron.RenderTransform = turn;
+        // Dragging an icon onto the arrow opens it; dropping on the arrow keeps the icon inside it.
+        chevron.AllowDrop = true;
+        chevron.DragEnter += (_, e) => { if (e.Data.GetDataPresent(typeof(ManagedShell.WindowsTray.NotifyIcon)) && !TrayFlyout.IsOpen) TrayFlyout.Toggle(); };
+        chevron.DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(typeof(ManagedShell.WindowsTray.NotifyIcon)) ? DragDropEffects.Move : DragDropEffects.None; e.Handled = true; };
+        chevron.Drop += (_, e) => { if (e.Data.GetData(typeof(ManagedShell.WindowsTray.NotifyIcon)) is ManagedShell.WindowsTray.NotifyIcon icon) Tray.MoveTo(icon, int.MaxValue, toBar: false); };
         TrayFlyout.OpenChanged += open => turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(open ? 180 : 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase() });
 
         // Compact now-playing pill; prev/next only when the player supports them.
@@ -76,7 +81,7 @@ sealed class TopBar : ShellWindow
 
         var left = Row(HorizontalAlignment.Left, menu, title);
         // Background apps' icons right on the bar, like the Windows tray; drag to reorder (shared with the flyout).
-        var trayIcons = Tray.View(wrap: false, cellW: 30, cellH: 28, iconSize: 16);
+        var trayIcons = Tray.View(bar: true, cellW: 30, cellH: 28, iconSize: 16);
         trayIcons.VerticalAlignment = VerticalAlignment.Center;
         var right = Row(HorizontalAlignment.Right, trayIcons, chevron, media, battery, status, notif);
 

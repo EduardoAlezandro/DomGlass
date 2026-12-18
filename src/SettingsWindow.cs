@@ -134,6 +134,7 @@ sealed class SettingsWindow : Window
                 SearchLayouts = App.Config.SearchLayouts,
                 DockOrder = App.Config.DockOrder,
                 TrayOrder = App.Config.TrayOrder,
+                TrayHidden = App.Config.TrayHidden,
             });
             Close();
         }));

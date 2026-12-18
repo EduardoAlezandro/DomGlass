@@ -116,8 +116,10 @@ sealed class Dock : ShellWindow
         if (Hwnd == IntPtr.Zero) return;
         var wins = WindowList.Get(); // apps open on every monitor, not just this one
         var pins = Pins.All();
+        int known = Order.Count;
         foreach (var e in pins.Select(p => p.Exe).Concat(wins.Select(w => w.Exe)))
             if (!Order.Contains(e, Ci)) Order.Add(e);
+        if (Order.Count != known) { App.Config.DockOrder = new List<string>(Order); App.Config.Save(); } // stays put after a restart
         var groups = Groups(pins.Select(p => p.Exe).ToList(), wins.Select(w => w.Exe), Order);
         var fg = Native.GetForegroundWindow();
 

@@ -23,6 +23,8 @@ public sealed class Settings
     public List<string> DockOrder { get; set; } = new();
     /// Tray icon order (icon identifiers) as the user dragged them, same rules as DockOrder.
     public List<string> TrayOrder { get; set; } = new();
+    /// Tray icons kept inside the arrow (dragged in); every other icon shows on the bar.
+    public List<string> TrayHidden { get; set; } = new();
 
     /// Position of key in a saved order (case-insensitive); not listed = after everything listed.
     public static int Rank(IList<string> order, string key)
