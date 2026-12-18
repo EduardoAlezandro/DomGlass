@@ -15,6 +15,7 @@
 #![windows_subsystem = "windows"]
 
 mod actions;
+mod anim;
 mod app;
 mod bar;
 mod control;

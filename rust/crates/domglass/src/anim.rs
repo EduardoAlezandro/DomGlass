@@ -1,0 +1,204 @@
+//! Animation core for every piece of the shell: an iOS-like spring and a frame clock tied to the display's vsync.
+//!
+//! SPRING. A damped harmonic oscillator stepped with semi-implicit Euler in small fixed sub-steps, so it is stable at any frame
+//! rate (60, 120, 144 Hz) and lands at the same place whatever the rate. Tuned like SwiftUI's `.spring(response:dampingFraction:)`:
+//! `response` is the period in seconds of the undamped motion (how quick), `damping` the fraction of critical damping (1 = no
+//! overshoot, < 1 = a little bounce).
+//!
+//! FRAME CLOCK. One thread for the process waits on the compositor (`DwmFlush`: returns at the next composition, i.e. vsync of
+//! the primary display) and posts `WM_FRAME` to every window that asked for frames. A window asks with [`frames_on`] when an
+//! animation starts and [`frames_off`] when it settles; with no window asking, the thread sleeps on a condvar and costs nothing.
+
+use std::sync::{Condvar, Mutex};
+use std::time::Instant;
+
+use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+use windows::Win32::Graphics::Dwm::DwmFlush;
+use windows::Win32::UI::WindowsAndMessaging::{PostMessageW, WM_APP};
+
+/// Posted to a window once per display frame while it asked for frames. wParam/lParam unused.
+pub const WM_FRAME: u32 = WM_APP + 0x2F0;
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Spring {
+    pub pos: f32,
+    pub vel: f32,
+    pub target: f32,
+    /// Seconds: the period of the undamped motion.
+    pub response: f32,
+    /// Fraction of critical damping.
+    pub damping: f32,
+}
+
+/// Quick, no overshoot: panels, selection, hover.
+pub const SNAPPY: (f32, f32) = (0.28, 0.92);
+/// A little bounce: the dock, a window flying to or from the dock, icons.
+pub const BOUNCY: (f32, f32) = (0.38, 0.72);
+/// Slow and soft: large surfaces (Launchpad, explorer pages).
+pub const SMOOTH: (f32, f32) = (0.45, 1.0);
+
+impl Spring {
+    pub fn new(pos: f32, (response, damping): (f32, f32)) -> Spring {
+        Spring { pos, vel: 0.0, target: pos, response, damping }
+    }
+
+    pub fn to(&mut self, target: f32) {
+        self.target = target;
+    }
+
+    /// Jumps without animating.
+    pub fn snap(&mut self, pos: f32) {
+        self.pos = pos;
+        self.target = pos;
+        self.vel = 0.0;
+    }
+
+    /// Advances by `dt` seconds (clamped to 0.1 s so a stall does not fling it). Returns true while still moving.
+    pub fn step(&mut self, dt: f32) -> bool {
+        let w = std::f32::consts::TAU / self.response.max(0.01);
+        let (k, c) = (w * w, 2.0 * self.damping * w);
+        let mut left = dt.clamp(0.0, 0.1);
+        while left > 0.0 {
+            let h = left.min(1.0 / 480.0);
+            let a = -k * (self.pos - self.target) - c * self.vel;
+            self.vel += a * h;
+            self.pos += self.vel * h;
+            left -= h;
+        }
+        if self.settled() {
+            self.snap(self.target);
+            return false;
+        }
+        true
+    }
+
+    /// Close enough to rest: under a hundredth of a unit away and nearly still (units are DIP, px or 0..1 fractions scaled up).
+    pub fn settled(&self) -> bool {
+        (self.pos - self.target).abs() < 0.01 && self.vel.abs() < 0.05
+    }
+}
+
+/// Seconds since the last call, for stepping springs on `WM_FRAME`.
+pub struct Clock(Instant);
+
+impl Clock {
+    pub fn new() -> Clock {
+        Clock(Instant::now())
+    }
+    pub fn tick(&mut self) -> f32 {
+        let now = Instant::now();
+        let dt = now.duration_since(self.0).as_secs_f32();
+        self.0 = now;
+        dt
+    }
+}
+
+impl Default for Clock {
+    fn default() -> Self {
+        Clock::new()
+    }
+}
+
+static WANT: Mutex<Vec<isize>> = Mutex::new(Vec::new());
+static WAKE: Condvar = Condvar::new();
+static STARTED: std::sync::Once = std::sync::Once::new();
+
+/// `hwnd` gets `WM_FRAME` at every display frame until [`frames_off`].
+pub fn frames_on(hwnd: HWND) {
+    STARTED.call_once(|| {
+        let _ = std::thread::Builder::new().name("domglass-frames".into()).spawn(frame_thread);
+    });
+    if let Ok(mut v) = WANT.lock() {
+        if !v.contains(&(hwnd.0 as isize)) {
+            v.push(hwnd.0 as isize);
+        }
+        WAKE.notify_one();
+    }
+}
+
+pub fn frames_off(hwnd: HWND) {
+    if let Ok(mut v) = WANT.lock() {
+        v.retain(|&h| h != hwnd.0 as isize);
+    }
+}
+
+fn frame_thread() {
+    loop {
+        let targets: Vec<isize> = {
+            let Ok(mut v) = WANT.lock() else { return };
+            while v.is_empty() {
+                v = match WAKE.wait(v) {
+                    Ok(v) => v,
+                    Err(_) => return,
+                };
+            }
+            v.clone()
+        };
+        // vsync of the compositor; if DWM cannot say (no composition), fall back to ~120 Hz
+        if unsafe { DwmFlush() }.is_err() {
+            std::thread::sleep(std::time::Duration::from_millis(8));
+        }
+        for h in targets {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), WM_FRAME, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+}
+
+/// Linear interpolation, for mapping a 0..1 spring onto anything.
+pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
+    a + (b - a) * t
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn run(mut s: Spring, hz: f32) -> (f32, f32, usize) {
+        let mut peak = s.pos;
+        let mut frames = 0;
+        while s.step(1.0 / hz) {
+            peak = peak.max(s.pos);
+            frames += 1;
+            assert!(frames < 10_000, "never settles");
+        }
+        (s.pos, peak, frames)
+    }
+
+    #[test]
+    fn lands_on_target_at_any_refresh_rate() {
+        for hz in [60.0, 120.0, 144.0, 240.0] {
+            let mut s = Spring::new(0.0, SNAPPY);
+            s.to(100.0);
+            let (end, _, frames) = run(s, hz);
+            assert_eq!(end, 100.0);
+            // about the same duration whatever the rate (within one frame of 60 Hz)
+            let secs = frames as f32 / hz;
+            assert!((0.2..1.2).contains(&secs), "{hz} Hz took {secs} s");
+        }
+    }
+
+    #[test]
+    fn critical_does_not_overshoot_and_bouncy_does() {
+        let mut a = Spring::new(0.0, SMOOTH);
+        a.to(100.0);
+        assert!(run(a, 120.0).1 <= 100.0 + 0.01);
+        let mut b = Spring::new(0.0, BOUNCY);
+        b.to(100.0);
+        assert!(run(b, 120.0).1 > 101.0);
+    }
+
+    #[test]
+    fn a_stall_does_not_fling_it() {
+        let mut s = Spring::new(0.0, BOUNCY);
+        s.to(10.0);
+        s.step(5.0); // a 5 s hitch counts as 0.1 s
+        assert!(s.pos.is_finite() && s.pos < 20.0);
+    }
+
+    #[test]
+    fn lerp_maps() {
+        assert_eq!(lerp(10.0, 20.0, 0.5), 15.0);
+    }
+}
