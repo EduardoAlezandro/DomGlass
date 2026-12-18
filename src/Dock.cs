@@ -195,6 +195,19 @@ sealed class Dock : ShellWindow
         t.Start();
     }
 
+    /// `--open menu`: the right-click menu of the dock under the mouse, without touching the mouse.
+    public static void ShowMenu()
+    {
+        var d = All.FirstOrDefault(x => x.Screen.Bounds.Contains(Forms.Cursor.Position)) ?? All.FirstOrDefault();
+        if (d?.Content is not FrameworkElement { ContextMenu: { } m } surface) return;
+        d.lastNear = DateTime.Now.AddSeconds(6);
+        if (!d.shown) d.Slide(true);
+        // Open once the dock has finished sliding up, or the menu is placed against where it was.
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SlideMs + 50) };
+        t.Tick += (_, _) => { t.Stop(); m.PlacementTarget = surface; m.Placement = PlacementMode.Top; m.IsOpen = true; };
+        t.Start();
+    }
+
     /// Last item: rounded accent tile with a 3x3 grid, opens the Launchpad.
     static UIElement LaunchpadItem()
     {

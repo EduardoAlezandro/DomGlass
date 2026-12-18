@@ -37,7 +37,7 @@ sealed class App : Application
     static readonly Dictionary<string, Action> Panels = new()
     {
         ["search"] = Launcher.Toggle, ["launchpad"] = Launchpad.Toggle, ["control"] = ControlCenter.Toggle,
-        ["notifications"] = NotificationCenter.Toggle, ["tray"] = TrayFlyout.Toggle, ["previews"] = Dock.Peek,
+        ["notifications"] = NotificationCenter.Toggle, ["tray"] = TrayFlyout.Toggle, ["previews"] = Dock.Peek, ["menu"] = Dock.ShowMenu,
     };
 
     public static Settings Config { get; private set; } = Settings.Load();
