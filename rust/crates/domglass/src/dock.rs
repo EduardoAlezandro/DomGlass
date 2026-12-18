@@ -500,7 +500,8 @@ impl Dock {
             self.last_near = Instant::now();
         }
         if !self.fixed {
-            if !self.shown && at_edge {
+            // the search or the Launchpad open (the Win key) brings every dock up, as the C# (Dock.Held)
+            if !self.shown && (at_edge || HELD.load(Ordering::Relaxed)) {
                 self.slide(true);
             } else if self.shown && self.last_near.elapsed().as_millis() > 700 {
                 self.slide(false);
