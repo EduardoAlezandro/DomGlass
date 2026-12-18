@@ -75,6 +75,11 @@ pub const DOCK_DIP: f32 = 64.0;
 pub const DOCK_GAP: f32 = 8.0;
 pub const ITEM_W: f32 = 48.0;
 pub const ICON: f32 = 34.0;
+/// Top of the dock's icon in DIP: the icon (34), its gap (4) and its dot (4) centred in the dock's height.
+pub fn dock_top() -> f32 {
+    (DOCK_DIP - (ICON + 4.0 + 4.0)) / 2.0
+}
+
 /// Glass rim (1) + the row's margin (6) on each side; the separator takes 6 + 1 + 6.
 pub const DOCK_PAD: f32 = 7.0;
 pub const SEP_W: f32 = 13.0;
@@ -229,6 +234,14 @@ mod dock_tests {
         assert_eq!(reorder(&s(&["a", "b", "c"]), 2, 0), s(&["c", "a", "b"]));
         assert_eq!(reorder(&s(&["a", "b"]), 5, 0), s(&["a", "b"]));
         assert_eq!(reorder(&s(&["a", "b"]), 0, 9), s(&["b", "a"]));
+    }
+
+    #[test]
+    fn dock_content_is_centred_vertically() {
+        let top = dock_top();
+        let bottom = DOCK_DIP - (top + ICON + 4.0 + 4.0);
+        assert_eq!(top, bottom);
+        assert_eq!(top, 11.0);
     }
 
     #[test]

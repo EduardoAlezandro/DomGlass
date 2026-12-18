@@ -311,7 +311,8 @@ impl Dock {
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let white = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
             let accent = dc.CreateSolidColorBrush(&self.accent, None)?;
-            let top = 6.0;
+            // the icon (34), its gap (4) and its dot (4) centred in the dock's height (C#: the item centred vertically)
+            let top = logic::dock_top();
             let icon_rect = |x: f32| D2D_RECT_F { left: x + 7.0, top: oy + top, right: x + 7.0 + ICON, bottom: oy + top + ICON };
             for (i, item) in self.items.iter().enumerate() {
                 if !self.icons.contains_key(&item.exe) {
@@ -323,7 +324,11 @@ impl Dock {
                 }
                 let x = ox + DOCK_PAD + ITEM_W * i as f32;
                 if let Some(Some(b)) = self.icons.get(&item.exe) {
-                    dc.DrawBitmap(b, Some(&icon_rect(x)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    let r = icon_rect(x);
+                    if let Err(e) = glow_and_reflection(&dc, b, r, oy + DOCK_DIP) {
+                        log::warn!("dock: glow: {e}");
+                    }
+                    dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                 }
                 // open: small dot; focused: wider accent pill (C#: Dock.Item)
                 if !item.wins.is_empty() {
@@ -751,4 +756,66 @@ mod tests {
         super::premultiply_if_straight(&mut pre);
         assert_eq!(pre, vec![100, 50, 25, 128]);
     }
+}
+
+/// The icon's colour in the glass: a soft blurred copy behind it and a mirrored copy under it that fades out towards the dock's
+/// bottom edge (the look a test run got by accident when the capture saw the dock's own icons; drawn on purpose here).
+fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT_F, bottom: f32) -> Result<()> {
+    use windows::Win32::Graphics::Direct2D::Common::{D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_GRADIENT_STOP};
+    use windows::Win32::Graphics::Direct2D::{
+        CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
+        D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_LAYER_OPTIONS1_NONE, D2D1_LAYER_PARAMETERS1,
+        D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES, D2D1_PROPERTY_TYPE_FLOAT, ID2D1Image,
+    };
+    use windows::core::Interface;
+    use windows_numerics::{Matrix3x2, Vector2};
+
+    let blurred = |sd: f32| -> Result<ID2D1Image> {
+        unsafe {
+            let fx = dc.CreateEffect(&CLSID_D2D1GaussianBlur)?;
+            fx.SetInput(0, &icon.cast::<ID2D1Image>()?, true);
+            fx.SetValue(D2D1_GAUSSIANBLUR_PROP_STANDARD_DEVIATION.0 as u32, D2D1_PROPERTY_TYPE_FLOAT, &sd.to_le_bytes())?;
+            fx.GetOutput()
+        }
+    };
+    let layer = |bounds: D2D_RECT_F, opacity: f32, mask: Option<&windows::Win32::Graphics::Direct2D::ID2D1Brush>| D2D1_LAYER_PARAMETERS1 {
+        contentBounds: bounds,
+        geometricMask: std::mem::ManuallyDrop::new(None),
+        maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+        maskTransform: Matrix3x2::identity(),
+        opacity,
+        opacityBrush: std::mem::ManuallyDrop::new(mask.cloned()),
+        layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+    };
+    let everywhere = D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
+    unsafe {
+        // glow: wide blur, behind the icon
+        let glow = blurred(9.0)?;
+        dc.PushLayer(&layer(everywhere, 0.75, None), None);
+        dc.SetTransform(&Matrix3x2::translation(r.left, r.top));
+        dc.DrawImage(&glow, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        dc.SetTransform(&Matrix3x2::identity());
+        dc.PopLayer();
+
+        // reflection: mirrored about a line just under the icon, fading to nothing before the bottom edge
+        let m = r.bottom + 1.0;
+        let stops = [
+            D2D1_GRADIENT_STOP { position: 0.0, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.5 } },
+            D2D1_GRADIENT_STOP { position: 1.0, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.0 } },
+        ];
+        let coll = (**dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?; // the ID2D1RenderTarget one
+        let fade = dc.CreateLinearGradientBrush(
+            &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: m }, endPoint: Vector2 { X: 0.0, Y: bottom - 2.0 } },
+            None,
+            &coll,
+        )?;
+        let below = D2D_RECT_F { left: r.left - 2.0, top: m, right: r.right + 2.0, bottom };
+        dc.PushLayer(&layer(below, 1.0, Some(&fade.cast()?)), None);
+        let mirror = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: r.left, M32: m + (r.bottom - r.top) };
+        dc.SetTransform(&mirror);
+        dc.DrawImage(&blurred(1.2)?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
+        dc.SetTransform(&Matrix3x2::identity());
+        dc.PopLayer();
+    }
+    Ok(())
 }
