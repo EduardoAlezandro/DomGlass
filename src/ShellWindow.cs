@@ -243,3 +243,52 @@ abstract class GlassPopup : Window
         c.BeginAnimation(OpacityProperty, fade);
     }
 }
+
+/// Phone-like wheel scrolling: the wheel sets a target, every display frame (vsync, 120/144 Hz included) eases toward it
+/// with a speed cap, so a big flick glides instead of jumping.
+static class SmoothScroll
+{
+    public static void Attach(ScrollViewer sv)
+    {
+        double target = 0;
+        bool gliding = false;
+        TimeSpan last = TimeSpan.Zero;
+
+        void Frame(object? sender, EventArgs e)
+        {
+            var now = ((RenderingEventArgs)e).RenderingTime;
+            if (now == last) return; // same frame reported twice
+            double dt = last == TimeSpan.Zero ? 1 / 120.0 : Math.Min(0.05, (now - last).TotalSeconds);
+            last = now;
+            double cur = sv.VerticalOffset, step = (target - cur) * (1 - Math.Exp(-dt * 9));
+            step = Math.Clamp(step, -3600 * dt, 3600 * dt);
+            double next = cur + step;
+            if (Math.Abs(target - next) < 0.4) { next = target; gliding = false; CompositionTarget.Rendering -= Frame; }
+            sv.ScrollToVerticalOffset(next);
+        }
+
+        sv.PreviewMouseWheel += (_, e) =>
+        {
+            e.Handled = true;
+            target = Math.Clamp((gliding ? target : sv.VerticalOffset) - e.Delta * 1.2, 0, sv.ScrollableHeight);
+            if (!gliding) { gliding = true; last = TimeSpan.Zero; CompositionTarget.Rendering += Frame; }
+        };
+    }
+
+    /// ScrollViewer inside a ListBox/ItemsControl template.
+    public static void AttachTo(Control host) => host.Loaded += (_, _) =>
+    {
+        if (Find(host) is ScrollViewer sv) Attach(sv);
+    };
+
+    static ScrollViewer? Find(DependencyObject d)
+    {
+        for (int i = 0; i < VisualTreeHelper.GetChildrenCount(d); i++)
+        {
+            var c = VisualTreeHelper.GetChild(d, i);
+            if (c is ScrollViewer sv) return sv;
+            if (Find(c) is ScrollViewer deep) return deep;
+        }
+        return null;
+    }
+}

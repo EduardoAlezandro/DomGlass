@@ -99,6 +99,13 @@ static class AppIndex
                     list.Add(((string)it.Name, (string)it.Path));
                 }
                 apps = list.Distinct().OrderBy(a => a.Item1, StringComparer.CurrentCultureIgnoreCase).ToList();
+                // Warm every icon here (STA, off the UI thread) so search and Launchpad open with all icons already drawn.
+                foreach (var (_, id) in apps)
+                {
+                    var target = @"shell:AppsFolder\" + id;
+                    ShellIcons.Get(target);
+                    if (IsApp(id)) ShellIcons.Large(target, 96);
+                }
             }
             catch { /* keep the previous list */ }
             finally { refreshing = 0; }
@@ -108,6 +115,17 @@ static class AppIndex
     }
 
     public static List<(string Name, string Id)> Match(string q) => Rank(apps, q);
+
+    static readonly string[] NotAppExt = { ".msc", ".url", ".chm", ".pdf", ".txt", ".htm", ".html", ".hlp", ".rtf", ".doc", ".docx", ".md" };
+    static readonly string[] NotAppWords = { "uninstall", "desinstal", "manual", "help", "ajuda", "readme", "leia-me", "documentation", "documentação", "release notes", "website", "site da web", "license", "licença" };
+
+    /// Launchpad shows real apps only: no manuals, uninstallers, web links or admin consoles (search still finds them).
+    public static bool IsApp(string id, string name = "")
+    {
+        if (NotAppExt.Any(e => id.EndsWith(e, StringComparison.OrdinalIgnoreCase))) return false;
+        if (id.StartsWith("http", StringComparison.OrdinalIgnoreCase)) return false;
+        return !NotAppWords.Any(w => name.Contains(w, StringComparison.OrdinalIgnoreCase));
+    }
 
     /// Name starts with q > a word or the initials start with q > q anywhere; shorter names first.
     public static List<(string Name, string Id)> Rank(IEnumerable<(string Name, string Id)> items, string q)
@@ -244,7 +262,7 @@ static class ShellIcons
     [DllImport("shell32.dll", CharSet = CharSet.Unicode)] static extern IntPtr SHGetFileInfo(IntPtr pidl, uint attr, ref SHFILEINFO fi, uint cb, uint flags);
     [DllImport("user32.dll")] static extern bool DestroyIcon(IntPtr h);
 
-    static readonly Dictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> Cache = new(StringComparer.OrdinalIgnoreCase);
 
     public static ImageSource? Get(string name)
     {
@@ -276,7 +294,8 @@ static class ShellIcons
     [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int size, out BITMAP bm);
     [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
 
-    static readonly Dictionary<string, ImageSource?> LargeCache = new(StringComparer.OrdinalIgnoreCase);
+    static readonly System.Collections.Concurrent.ConcurrentDictionary<string, ImageSource?> LargeCache = new(StringComparer.OrdinalIgnoreCase);
+    public static bool HasLarge(string name) => LargeCache.ContainsKey(name);
 
     /// Crisp big icon (Launchpad): the shell renders it at the requested size, alpha kept.
     public static ImageSource? Large(string name, int px)

@@ -61,6 +61,7 @@ sealed class Launcher : GlassPopup
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
         VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel); // smooth scrolling instead of item jumps
+        SmoothScroll.AttachTo(list);
 
         var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 20, 12), Opacity = 0.75 };
         footer.Children.Add(KeyHint("↵", "Abrir"));

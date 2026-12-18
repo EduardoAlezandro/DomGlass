@@ -31,6 +31,8 @@ sealed class App : Application
     protected override void OnStartup(StartupEventArgs e)
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        // WPF caps animations at 60 fps unless told otherwise; let them run at the monitor's refresh (120/144 Hz).
+        System.Windows.Media.Animation.Timeline.DesiredFrameRateProperty.OverrideMetadata(typeof(System.Windows.Media.Animation.Timeline), new FrameworkPropertyMetadata { DefaultValue = 240 });
         Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Theme));
         // Never leave the user without a taskbar, even on a crash.
         AppDomain.CurrentDomain.UnhandledException += (_, _) => Taskbar.Restore();

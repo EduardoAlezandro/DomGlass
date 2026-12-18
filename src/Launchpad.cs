@@ -30,9 +30,6 @@ sealed class Launchpad : GlassPopup
     readonly WrapPanel grid = new() { ItemWidth = Cell, ItemHeight = Cell, HorizontalAlignment = HorizontalAlignment.Center };
     readonly ScrollViewer scroll;
     int seq;
-    double target;
-    TimeSpan last;
-    bool gliding;
 
     Launchpad()
     {
@@ -70,26 +67,7 @@ sealed class Launchpad : GlassPopup
         // Smooth scrolling: the wheel sets a target, every display frame eases toward it.
         // The grid is cached as one GPU bitmap, so a frame only moves a texture instead of redrawing every tile.
         grid.CacheMode = new BitmapCache { EnableClearType = false, SnapsToDevicePixels = true };
-        scroll.PreviewMouseWheel += (_, e) =>
-        {
-            e.Handled = true;
-            target = Math.Clamp((gliding ? target : scroll.VerticalOffset) - e.Delta * 1.2, 0, scroll.ScrollableHeight);
-            if (!gliding) { gliding = true; last = TimeSpan.Zero; CompositionTarget.Rendering += Glide; }
-        };
-    }
-
-    void Glide(object? sender, EventArgs e)
-    {
-        var now = ((RenderingEventArgs)e).RenderingTime;
-        double dt = last == TimeSpan.Zero ? 1 / 60.0 : Math.Min(0.05, (now - last).TotalSeconds);
-        if (now == last) return; // same frame reported twice
-        last = now;
-        // Gentle ease-out with a speed cap: a big wheel flick glides there instead of jumping.
-        double cur = scroll.VerticalOffset, step = (target - cur) * (1 - Math.Exp(-dt * 7));
-        step = Math.Clamp(step, -3200 * dt, 3200 * dt);
-        double next = cur + step;
-        if (Math.Abs(target - next) < 0.5) { next = target; gliding = false; CompositionTarget.Rendering -= Glide; }
-        scroll.ScrollToVerticalOffset(next);
+        SmoothScroll.Attach(scroll);
     }
 
     void Open()
@@ -106,22 +84,29 @@ sealed class Launchpad : GlassPopup
         Keyboard.Focus(box);
     }
 
+    // Tiles are built once per app and reused: reopening or filtering only re-parents ready elements.
+    readonly Dictionary<string, UIElement> tiles = new();
+
     void Fill(string q)
     {
         int id = ++seq;
         grid.Children.Clear();
-        var apps = string.IsNullOrWhiteSpace(q)
-            ? AppIndex.All.OrderBy(a => a.Name, StringComparer.CurrentCultureIgnoreCase).ToList()
-            : AppIndex.Match(q.Trim());
-        foreach (var (name, appId) in apps) grid.Children.Add(Tile(name, @"shell:AppsFolder\" + appId, id));
+        var apps = (string.IsNullOrWhiteSpace(q) ? AppIndex.All.ToList() : AppIndex.Match(q.Trim()))
+            .Where(a => AppIndex.IsApp(a.Id, a.Name));
+        foreach (var (name, appId) in apps)
+        {
+            if (!tiles.TryGetValue(appId, out var t)) tiles[appId] = t = Tile(name, @"shell:AppsFolder\" + appId, id);
+            grid.Children.Add(t);
+        }
     }
 
     UIElement Tile(string name, string target, int id)
     {
         var img = new Image { Width = 60, Height = 60, Margin = new Thickness(0, 4, 0, 8) };
         RenderOptions.SetBitmapScalingMode(img, BitmapScalingMode.HighQuality);
-        // Icons stream in after the grid is on screen; a stale fill (typing fast) stops loading.
-        Dispatcher.BeginInvoke(DispatcherPriority.Background, () => { if (id == seq) img.Source = ShellIcons.Large(target, 96); });
+        // Normally preloaded at startup; if not yet, it streams in after the grid is on screen.
+        if (ShellIcons.HasLarge(target)) img.Source = ShellIcons.Large(target, 96);
+        else Dispatcher.BeginInvoke(DispatcherPriority.Background, () => img.Source = ShellIcons.Large(target, 96));
 
         var label = new TextBlock { Text = name, FontSize = 12, TextAlignment = TextAlignment.Center, TextWrapping = TextWrapping.Wrap, TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 34, Margin = new Thickness(6, 0, 6, 0) };
         var tile = new Border

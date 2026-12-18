@@ -3,6 +3,7 @@ using System.IO;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
+using System.Windows.Media;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
@@ -20,12 +21,13 @@ sealed class Dock : ShellWindow
 
     // Auto-hide: the dock floats over windows and slides up when the mouse touches the bottom edge.
     readonly DispatcherTimer hover = new() { Interval = TimeSpan.FromMilliseconds(80) };
-    readonly DispatcherTimer anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
-    const int Frames = 10;
+    const double SlideMs = 230;
+    bool animating;
+    DateTime slideStart;
     bool shown = true;
     /// Search or Launchpad open: every dock stays up.
     public static bool Held;
-    int dockX, dockW, dockH, shownY, hiddenY, curY, fromY, toY, frame;
+    int dockX, dockW, dockH, shownY, hiddenY, curY, fromY, toY;
     DateTime lastNear = DateTime.Now;
 
     public Dock(Forms.Screen screen) : base(screen)
@@ -36,9 +38,8 @@ sealed class Dock : ShellWindow
         timer.Start();
         // ponytail: 80 ms cursor polling (one GetCursorPos) drives auto-hide; a low-level mouse hook would be event-driven.
         hover.Tick += (_, _) => Hover();
-        anim.Tick += (_, _) => Step();
         Loaded += (_, _) => hover.Start(); // shows briefly at start, then tucks away
-        Closed += (_, _) => { timer.Stop(); hover.Stop(); anim.Stop(); };
+        Closed += (_, _) => { timer.Stop(); hover.Stop(); if (animating) CompositionTarget.Rendering -= Step; };
     }
 
     protected override uint Edge => Native.ABE_BOTTOM;
@@ -65,19 +66,21 @@ sealed class Dock : ShellWindow
         shown = show;
         fromY = curY;
         toY = show ? shownY : hiddenY;
-        frame = 0;
+        slideStart = DateTime.Now;
         if (show) Native.ShowWindow(Hwnd, 4); // SW_SHOWNOACTIVATE
-        anim.Start();
+        if (!animating) { animating = true; CompositionTarget.Rendering += Step; }
     }
 
-    void Step()
+    // Driven by the display's own frames (vsync), time-based: same speed at 60 or 144 Hz.
+    void Step(object? sender, EventArgs e)
     {
-        frame++;
-        double t = 1 - Math.Pow(1 - frame / (double)Frames, 3); // ease-out
+        double p = Math.Min(1, (DateTime.Now - slideStart).TotalMilliseconds / SlideMs);
+        double t = 1 - Math.Pow(1 - p, 3); // ease-out
         curY = (int)Math.Round(fromY + (toY - fromY) * t);
         MoveTo(dockX, curY, dockW, dockH);
-        if (frame < Frames) return;
-        anim.Stop();
+        if (p < 1) return;
+        animating = false;
+        CompositionTarget.Rendering -= Step;
         if (!shown) Native.ShowWindow(Hwnd, Native.SW_HIDE);
     }
 
@@ -90,8 +93,7 @@ sealed class Dock : ShellWindow
     void Refresh(bool force = false)
     {
         if (Hwnd == IntPtr.Zero) return;
-        var key = Settings.Key(Screen);
-        var wins = WindowList.Get().Where(w => w.Monitor == key).ToList();
+        var wins = WindowList.Get(); // apps open on every monitor, not just this one
         var pins = Pins.All();
         var groups = Groups(pins.Select(p => p.Exe).ToList(), wins.Select(w => w.Exe));
         var fg = Native.GetForegroundWindow();
@@ -114,7 +116,7 @@ sealed class Dock : ShellWindow
         dockX = (reserved.Left + reserved.Right - dockW) / 2;
         shownY = reserved.Bottom - dockH - (int)Math.Round(Gap * Scale);
         hiddenY = reserved.Bottom; // just below this screen's edge, then the window is hidden
-        if (anim.IsEnabled) return;
+        if (animating) return;
         curY = shown ? shownY : hiddenY;
         MoveTo(dockX, curY, dockW, dockH);
     }
