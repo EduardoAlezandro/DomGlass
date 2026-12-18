@@ -55,7 +55,9 @@ sealed class SettingsWindow : Window
         p.Children.Add(Header("Geral"));
         var hide = Check("Esconder a barra de tarefas do Windows", cfg.HideTaskbar);
         var startup = Check("Iniciar com o Windows", Startup.Enabled);
+        var winKey = Check("Tecla Windows abre a busca do Vitral (Ctrl+Esc abre o Iniciar)", cfg.WinKeyOpensSearch);
         p.Children.Add(hide);
+        p.Children.Add(winKey);
         p.Children.Add(startup);
         var accentRow = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
         accentRow.Children.Add(new TextBlock { Text = "Cor de destaque (#RRGGBB)", Width = 200, VerticalAlignment = VerticalAlignment.Center });
@@ -90,6 +92,7 @@ sealed class SettingsWindow : Window
                 Pinned = pinned.Items.Cast<string>().ToList(),
                 Accent = accent.Text.Trim(),
                 HideTaskbar = hide.IsChecked == true,
+                WinKeyOpensSearch = winKey.IsChecked == true,
             });
             Close();
         }));

@@ -39,6 +39,9 @@ sealed class App : Application
         rehide.Tick += (_, _) => Taskbar.Hide();
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Rebuild));
         Rebuild();
+        AppIndex.Refresh();
+        Launcher.Warm();
+        WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));
     }
 
     public void Rebuild()
@@ -96,6 +99,29 @@ sealed class App : Application
               </Setter.Value>
             </Setter>
           </Style>
+          <DataTemplate x:Key="ResultTemplate">
+            <Grid Margin="2,1">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Image Source="{Binding Icon}" Width="28" Height="28"/>
+              <StackPanel Grid.Column="1" VerticalAlignment="Center">
+                <TextBlock Text="{Binding Title}" FontSize="14" Foreground="White" TextTrimming="CharacterEllipsis"/>
+                <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis"/>
+              </StackPanel>
+            </Grid>
+          </DataTemplate>
+          <Style x:Key="ResultItem" TargetType="ListBoxItem">
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ListBoxItem">
+                  <Border x:Name="b" CornerRadius="8" Padding="8,5" Background="Transparent"><ContentPresenter/></Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#1AFFFFFF"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#33FFFFFF"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
         </ResourceDictionary>
         """;
 
@@ -106,7 +132,14 @@ sealed class App : Application
         bool ok = g.Select(x => x.Exe).SequenceEqual(new[] { @"C:\a.exe", @"C:\b.exe", @"C:\c.exe", @"C:\d.exe" })
                && g.Select(x => x.Pinned).SequenceEqual(new[] { true, true, false, false })
                && Settings.Shows(null, "k", primary: true) && !Settings.Shows(null, "k", primary: false)
-               && Settings.Shows(new() { "k" }, "k", primary: false) && !Settings.Shows(new(), "k", primary: true);
+               && Settings.Shows(new() { "k" }, "k", primary: false) && !Settings.Shows(new(), "k", primary: true)
+               && AppIndex.Rank(new[] { ("Microsoft Edge", "e"), ("Visual Studio Code", "v"), ("Code Helper", "h") }, "code")
+                      .Select(a => a.Id).SequenceEqual(new[] { "h", "v" })
+               && AppIndex.Rank(new[] { ("Visual Studio Code", "v") }, "vsc").Count == 1
+               && Calc.TryEval("12*3+4", out var c1) && c1 == "40"
+               && Calc.TryEval("7/2", out var c2) && c2 == "3,5"
+               && Calc.TryEval("1,5 * 2", out var c3) && c3 == "3"
+               && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _);
         return ok ? 0 : 1;
     }
 }

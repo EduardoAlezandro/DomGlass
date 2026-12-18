@@ -17,7 +17,7 @@ sealed class TopBar : ShellWindow
     public TopBar(Forms.Screen screen) : base(screen)
     {
         var left = Row(HorizontalAlignment.Left,
-            IconButton("", "Iniciar", () => Native.SendKeys(Native.VK_LWIN)),
+            IconButton("", "Iniciar", Launcher.Toggle),
             title);
         var right = Row(HorizontalAlignment.Right,
             battery,

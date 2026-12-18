@@ -13,6 +13,8 @@ public sealed class Settings
     public List<string> Pinned { get; set; } = new() { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe") };
     public string Accent { get; set; } = "#7C5CFF";
     public bool HideTaskbar { get; set; } = true;
+    /// Tapping the Windows key opens Vitral's search instead of Start (Ctrl+Esc still opens Start).
+    public bool WinKeyOpensSearch { get; set; } = true;
 
     static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitral", "settings.json");
 
