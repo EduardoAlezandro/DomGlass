@@ -317,7 +317,8 @@ sealed class App : Application
                && Calc.TryEval("12*3+4", out var c1) && c1 == "40"
                && Calc.TryEval("7/2", out var c2) && c2 == "3,5"
                && Calc.TryEval("1,5 * 2", out var c3) && c3 == "3"
-               && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _);
+               && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _)
+               && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity"); // Salvar não pode lançar
         return ok ? 0 : 1;
     }
 }

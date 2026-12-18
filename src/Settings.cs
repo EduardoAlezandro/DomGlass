@@ -25,6 +25,7 @@ public sealed class Settings
     public static bool Shows(List<string>? chosen, string key, bool primary) => chosen is null ? primary : chosen.Contains(key);
     public static bool Shows(List<string>? chosen, Forms.Screen s) => Shows(chosen, Key(s), s.Primary);
 
+    [System.Text.Json.Serialization.JsonIgnore]
     public Brush AccentBrush
     {
         get
