@@ -16,6 +16,7 @@ use windows::Win32::System::Com::{COINIT_MULTITHREADED, CoInitializeEx};
 use windows::Win32::System::SystemInformation::GetLocalTime;
 use windows::Win32::System::Time::{FileTimeToSystemTime, SystemTimeToFileTime};
 
+use crate::lucide::Icon;
 use crate::panel::Content;
 use crate::draw::{Fonts, Img, R, T, Ui, white};
 
@@ -364,7 +365,7 @@ impl Content for NotificationCenter {
                 if ui.hover(close) {
                     ui.fill(close, 8.0, white(0x26 as f32 / 255.0));
                 }
-                ui.text("\u{E711}", close, T::icon(10.0));
+                ui.icon(Icon::X, close, T::icon(10.0));
                 if ui.click(close) {
                     gone = Some(item.id);
                 }

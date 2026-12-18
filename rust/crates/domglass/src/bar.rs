@@ -13,11 +13,6 @@ use windows::Win32::Graphics::Direct3D11::{D3D11_CREATE_DEVICE_BGRA_SUPPORT, D3D
 use windows::Win32::Graphics::DirectComposition::{
     DCompositionCreateDevice2, IDCompositionDesktopDevice, IDCompositionSurface, IDCompositionTarget, IDCompositionVisual2,
 };
-use windows::Win32::Graphics::DirectWrite::{
-    DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TRIMMING,
-    DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP, DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
-};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Dxgi::IDXGIDevice;
 use windows::Win32::Graphics::Gdi::HMONITOR;
@@ -28,6 +23,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{Interface, PCWSTR, Result, w};
 
 use crate::logic::{Rect, clock_text, top_strip};
+use crate::lucide::Icon;
 use crate::media::{self, Cmd};
 use crate::panel::{self, Kind};
 use crate::topbar::{self, BTN_PAD, TRAY_CELL_H, TRAY_CELL_W, TRAY_ICON, Widths};
@@ -54,7 +50,9 @@ struct Shown {
     title: String,
     clock: String,
     battery: String,
-    sound: &'static str,
+    /// On the charger (a bolt after the percentage).
+    charging: bool,
+    sound: Icon,
     net: sys::Net,
     badge: bool,
     media: media::Snap,
@@ -91,7 +89,6 @@ pub(crate) struct Gfx {
     _target: IDCompositionTarget,
     pub(crate) visual: IDCompositionVisual2,
     pub(crate) surface: Option<IDCompositionSurface>,
-    pub(crate) icon_big: IDWriteTextFormat,
 }
 
 /// What an event asks for once the bars are no longer borrowed (a menu, a panel, a click handed to an app).
@@ -118,6 +115,9 @@ const APPBAR_MSG: u32 = WM_APP + 1;
 const REFRESH_MSG: u32 = WM_APP + 2;
 const MENU_Y: f32 = 3.0;
 const MENU_H: f32 = 28.0;
+/// The speaker and the network icons of the status tab, and the charger bolt after the battery percentage (DIP).
+const STATUS_ICON: f32 = 14.0;
+const BOLT: f32 = 12.0;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// The bars, unless a call of ours up the stack has them borrowed (a message sent from inside ShowWindow, SetWindowPos, a menu).
@@ -311,8 +311,9 @@ impl Bar {
         Shown {
             title: active_title(self.hmon),
             clock: clock_text(now.wDayOfWeek, now.wDay, now.wMonth, now.wHour, now.wMinute),
-            battery: sys::battery_text(no_batt, pct, online),
-            sound: sys::sound_glyph(if sys::volume_muted() { 0.0 } else { sys::volume_level() }),
+            battery: sys::battery_text(no_batt, pct),
+            charging: online && !no_batt && pct <= 100,
+            sound: sys::sound_icon(if sys::volume_muted() { 0.0 } else { sys::volume_level() }),
             net: self.net,
             badge: notif::count() > 0,
             media: media::snapshot(),
@@ -372,17 +373,18 @@ impl Bar {
                 }
             };
 
-            // left: the ≡ menu (Segoe Fluent Icons GlobalNavButton)
+            // left: the ≡ menu
             let menu = R::new(6.0, MENU_Y, 32.0, MENU_H);
             plate(&ui, menu, Hit::Menu);
-            ui.text("\u{E700}", menu, T::icon(14.0));
+            ui.icon(Icon::Menu, menu, T::icon(14.0));
             rects.push((menu, Hit::Menu));
 
             // right: measure, then place from the right edge
             let bar_icons = tray::on_bar();
             let clock_w = width_of(&s.clock, T::ui(13.0));
-            let status_content = width_of(s.sound, T::icon(14.0)) + 10.0 + width_of(sys::net_glyph(s.net), T::icon(14.0));
-            let battery_w = if s.battery.is_empty() { 0.0 } else { width_of(&s.battery, T::ui(13.0)) };
+            let status_content = STATUS_ICON + 10.0 + STATUS_ICON;
+            let battery_text_w = if s.battery.is_empty() { 0.0 } else { width_of(&s.battery, T::ui(13.0)) };
+            let battery_w = if s.charging { battery_text_w + 1.0 + BOLT } else { battery_text_w };
             let song_w = if s.media.has() { width_of(&s.media.title, T::ui(12.0)).min(120.0) } else { 0.0 };
             let media_w = if s.media.has() {
                 // border 1 + padding 8, icon, 6, song, prev/play/next (21 each, prev and next only when the player has them), padding 2, border 1
@@ -426,7 +428,7 @@ impl Bar {
             // the arrow, turned over while the flyout is open
             let chev = R::new(p.chevron.0, MENU_Y, p.chevron.1 - p.chevron.0, MENU_H);
             plate(&ui, chev, Hit::Chevron);
-            ui.text(if s.open.2 { "\u{E70E}" } else { "\u{E70D}" }, chev, T::icon(14.0));
+            ui.icon(if s.open.2 { Icon::ChevronUp } else { Icon::ChevronDown }, chev, T::icon(14.0));
             rects.push((chev, Hit::Chevron));
             let cs = ui.to_screen(chev);
             chevron = RECT { left: cs.0, top: cs.1, right: cs.2, bottom: cs.3 };
@@ -437,45 +439,46 @@ impl Bar {
                 ui.fill(pill, 11.0, white(0x1C as f32 / 255.0));
                 ui.stroke(pill.inset(0.5), 11.0, white(0x22 as f32 / 255.0));
                 let mut x = pill.l + 1.0 + 8.0;
-                ui.text("\u{EC4F}", R::new(x, pill.t, 12.0, 22.0), T::icon(11.0).alpha(0.8));
+                ui.icon(Icon::Music2, R::new(x, pill.t, 12.0, 22.0), T::icon(11.0).alpha(0.8));
                 x += 12.0 + 6.0;
                 ui.text(&s.media.title, R::new(x, pill.t, song_w, 22.0), T::ui(12.0));
                 x += song_w;
-                let mut small = |ui: &Ui, glyph: &str, hit: Hit| {
+                let mut small = |ui: &Ui, glyph: Icon, hit: Hit| {
                     let b = R::new(x, pill.t, 21.0, 22.0);
                     plate(ui, b, hit);
-                    ui.text(glyph, b, T::icon(11.0));
+                    ui.icon(glyph, b, T::icon(11.0));
                     rects.push((b, hit));
                     x += 21.0;
                 };
                 if s.media.prev {
-                    small(&ui, "\u{E892}", Hit::Prev);
+                    small(&ui, Icon::SkipBack, Hit::Prev);
                 }
-                small(&ui, if s.media.playing { "\u{E769}" } else { "\u{E768}" }, Hit::Play);
+                small(&ui, if s.media.playing { Icon::Pause } else { Icon::Play }, Hit::Play);
                 if s.media.next {
-                    small(&ui, "\u{E893}", Hit::Next);
+                    small(&ui, Icon::SkipForward, Hit::Next);
                 }
             }
 
             // battery
             if let Some((l, r)) = p.battery {
                 ui.text(&s.battery, R::new(l, 0.0, r - l, hd), T::ui(13.0));
+                if s.charging {
+                    ui.icon(Icon::Zap, R::new(l + battery_text_w + 1.0, 0.0, BOLT, hd), T::icon(BOLT).left());
+                }
             }
 
             // sound + network: one tab, one click (opens the control center)
             let status = R::new(p.status.0, MENU_Y, p.status.1 - p.status.0, MENU_H);
             plate(&ui, status, Hit::Status);
-            let sw = width_of(s.sound, T::icon(14.0));
-            let nw = width_of(sys::net_glyph(s.net), T::icon(14.0));
-            ui.text(s.sound, R::new(status.l + BTN_PAD, 0.0, sw, hd), T::icon(14.0).left());
-            ui.text(sys::net_glyph(s.net), R::new(status.l + BTN_PAD + sw + 10.0, 0.0, nw, hd), T::icon(14.0).left());
+            ui.icon(s.sound, R::new(status.l + BTN_PAD, 0.0, STATUS_ICON, hd), T::icon(STATUS_ICON).left());
+            ui.icon(sys::net_icon(s.net), R::new(status.l + BTN_PAD + STATUS_ICON + 10.0, 0.0, STATUS_ICON, hd), T::icon(STATUS_ICON).left());
             rects.push((status, Hit::Status));
 
             // bell + clock: one button; while the panel is open the clock lives in it (big), so the bar's fades out
             let notif_r = R::new(p.notif.0, MENU_Y, p.notif.1 - p.notif.0, MENU_H);
             plate(&ui, notif_r, Hit::Notif);
             let bell = R::new(notif_r.l + BTN_PAD, 0.0, 14.0, hd);
-            ui.text("\u{EA8F}", bell, T::icon(14.0).left());
+            ui.icon(Icon::Bell, bell, T::icon(14.0).left());
             if s.badge {
                 ui.dot(bell.r - 0.5, hd / 2.0 - 9.5 + 2.5, 3.5, D2D1_ACCENT());
             }
@@ -699,19 +702,7 @@ impl Gfx {
             let target = dcomp.CreateTargetForHwnd(hwnd, true)?;
             let visual = dcomp.CreateVisual()?;
             target.SetRoot(&visual)?;
-            let dw: IDWriteFactory = DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED)?;
-            let fmt = |family: PCWSTR, weight, size: f32, align| -> Result<IDWriteTextFormat> {
-                let f = dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, size, w!("pt-BR"))?;
-                f.SetTextAlignment(align)?;
-                f.SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER)?;
-                f.SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP)?;
-                let trim = DWRITE_TRIMMING { granularity: DWRITE_TRIMMING_GRANULARITY_CHARACTER, ..Default::default() };
-                let sign = dw.CreateEllipsisTrimmingSign(&f)?;
-                f.SetTrimming(&trim, &sign)?;
-                Ok(f)
-            };
             Ok(Gfx {
-                icon_big: fmt(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 26.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 dcomp,
                 _target: target,
                 visual,

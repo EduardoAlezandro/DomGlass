@@ -14,6 +14,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::PCWSTR;
 
 use crate::dock::HELD;
+use crate::lucide::Icon;
 use crate::search::{self, Act, Item};
 use crate::ui::{self, Align, Argb, Canvas, Panel, R, Style, TextBox, Weight, Win, white};
 
@@ -579,7 +580,7 @@ fn paint_head(c: &Canvas, g: &Geo, tb: &TextBox, caret_on: bool, sel: Option<&It
     let icon = sel.filter(|i| !i.is_header && !i.is_calc).and_then(|i| ui::icon_bitmap(&c.dc, icons, i.icon_name(), crate::icons::SMALL));
     match icon {
         Some(b) => c.bitmap(b, g.lead, 1.0),
-        None => c.text("\u{E721}", Style::icons(19.0, Align::Center), g.lead, white(0xBF)),
+        None => c.icon(Icon::Search, Style::icons(19.0, Align::Center), g.lead, white(0xBF)),
     }
     let f = g.field;
     c.clip(f);
@@ -601,8 +602,8 @@ fn paint_head(c: &Canvas, g: &Geo, tb: &TextBox, caret_on: bool, sel: Option<&It
         c.fill(R::new(f.x, f.y + 4.0, 1.5, f.h - 8.0), 0xFFFF_FFFF);
     }
     c.unclip();
-    for (r, glyph) in g.tools.iter().zip(["\u{F0E2}", "\u{E7E8}", "\u{E713}"]) {
-        c.text(glyph, TOOL, *r, white(0xE0));
+    for (r, glyph) in g.tools.iter().zip([Icon::LayoutGrid, Icon::Power, Icon::Settings]) {
+        c.icon(glyph, TOOL, *r, white(0xE0));
     }
 }
 
@@ -629,7 +630,7 @@ fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usi
         let size = if it.is_top { 40.0 } else { 32.0 };
         let ir = R::new(row.x + 14.0, row.y + (h - size) / 2.0, size, size);
         if it.is_calc {
-            c.text("\u{E8EF}", Style::icons(22.0, Align::Center), ir, white(0xE0));
+            c.icon(Icon::Calculator, Style::icons(22.0, Align::Center), ir, white(0xE0));
         } else if let Some(b) = ui::icon_bitmap(&c.dc, icons, it.icon_name(), crate::icons::SMALL) {
             c.bitmap(b, ir, 1.0);
         }

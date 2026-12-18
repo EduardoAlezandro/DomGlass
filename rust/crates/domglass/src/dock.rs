@@ -11,10 +11,9 @@ use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1,
     ID2D1DeviceContext,
 };
-use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, HGDIOBJ, ReleaseDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -24,9 +23,12 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::bar::Gfx;
+use crate::lucide::{self, Icon};
 use crate::logic::{self, Click, DOCK_DIP, DOCK_GAP, DOCK_PAD, ICON, ITEM_W, Rect};
 use crate::{launchpad, previews, settings, winlist};
 
+/// The Launchpad tile's grid icon, in DIP (the Segoe glyph it replaces was drawn at 26).
+const LAUNCHPAD_GLYPH: f32 = 26.0;
 const CLASS: PCWSTR = w!("DomGlass.Dock");
 const HOVER_TIMER: usize = 1;
 const ANIM_TIMER: usize = 2;
@@ -364,11 +366,17 @@ impl Dock {
             dc.FillRectangle(&D2D_RECT_F { left: sx, top: oy + 14.0, right: sx + 1.0, bottom: oy + 50.0 }, &white);
             let tile = icon_rect(sx + 7.0);
             dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tile, radiusX: 8.0, radiusY: 8.0 }, &accent);
-            // ponytail: the C# tile is an accent gradient with 3x3 drawn dots; flat with the GridView glyph here
+            // ponytail: the C# tile is an accent gradient with 3x3 drawn dots; flat with the Lucide layout-grid here
             white.SetOpacity(0.95);
-            let glyph: Vec<u16> = "\u{F0E2}".encode_utf16().collect(); // Segoe Fluent Icons: GridView
             let cell = D2D_RECT_F { left: sx + 7.0, top: oy + top, right: sx + 7.0 + ITEM_W, bottom: oy + top + ICON };
-            dc.DrawText(&glyph, &self.gfx.icon_big, &cell, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let side = LAUNCHPAD_GLYPH;
+            let glyph = D2D_RECT_F {
+                left: (cell.left + cell.right - side) / 2.0,
+                top: (cell.top + cell.bottom - side) / 2.0,
+                right: (cell.left + cell.right + side) / 2.0,
+                bottom: (cell.top + cell.bottom + side) / 2.0,
+            };
+            lucide::draw(&dc, Icon::LayoutGrid, glyph, &white);
             surface.EndDraw()?;
             self.gfx.dcomp.Commit()?;
         }
