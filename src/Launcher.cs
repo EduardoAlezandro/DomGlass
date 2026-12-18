@@ -45,7 +45,9 @@ sealed class Launcher : GlassPopup
         pillRow.Children.Add(field);
         // The search field sits in its own frosted pill, a step lighter than the panel.
         // Like the control center: the field sits on the glass itself, a hairline divides it from the results.
-        var pill = new Border { Child = pillRow, Padding = new Thickness(4, 14, 4, 12), Margin = new Thickness(18, 4, 18, 0) };
+        // Grab handle (iOS sheet style): the obvious place to drag the window from.
+        var grip = new Border { Width = 38, Height = 5, CornerRadius = new CornerRadius(2.5), Background = new SolidColorBrush(Color.FromArgb(0x55, 0xFF, 0xFF, 0xFF)), HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 7, 0, 0), Cursor = Cursors.SizeAll };
+        var pill = new Border { Child = new StackPanel { Children = { grip, new Border { Child = pillRow, Padding = new Thickness(4, 8, 4, 12) } } }, Background = Brushes.Transparent, Margin = new Thickness(18, 0, 18, 0) };
         var topLine = Hairline(new Thickness(18, 0, 18, 8));
 
         list = new ListBox
@@ -91,7 +93,14 @@ sealed class Launcher : GlassPopup
         {
             CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(8), UseAeroCaptionButtons = false,
         });
-        root.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is not TextBox and not ScrollViewer) try { DragMove(); } catch { } };
+        // Drag from anywhere that isn't the text being typed, a result or the scrollbar (Preview: the list would swallow the click).
+        root.Background = Brushes.Transparent;
+        root.PreviewMouseLeftButtonDown += (_, e) =>
+        {
+            if (e.OriginalSource is not DependencyObject d || Inside<TextBox>(d) || Inside<ListBoxItem>(d) || Inside<System.Windows.Controls.Primitives.ScrollBar>(d)) return;
+            e.Handled = true;
+            try { DragMove(); } catch { }
+        };
         IsVisibleChanged += (_, _) =>
         {
             Dock.Held = IsVisible; // the dock rises with the search
@@ -106,6 +115,13 @@ sealed class Launcher : GlassPopup
             if (ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Result { IsHeader: false } r })
                 OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
         };
+    }
+
+    static bool Inside<T>(DependencyObject d) where T : DependencyObject
+    {
+        for (var x = d; x != null; x = x is Visual or System.Windows.Media.Media3D.Visual3D ? VisualTreeHelper.GetParent(x) : LogicalTreeHelper.GetParent(x))
+            if (x is T) return true;
+        return false;
     }
 
     static Border Hairline(Thickness margin) => new() { Height = 1, Margin = margin, Background = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)) };
