@@ -202,6 +202,16 @@ pub fn pick(at: (i32, i32), corner: Corner, items: Vec<Entry>) -> Option<usize> 
             }
             break;
         }
+        // a command for the main loop (--exit, --open) closes the menu and goes on to it, instead of being lost here
+        if msg.hwnd.is_invalid() && msg.message == crate::ipc::WM_OPEN {
+            unsafe {
+                let _ = PostThreadMessageW(windows::Win32::System::Threading::GetCurrentThreadId(), msg.message, msg.wParam, msg.lParam);
+            }
+            if let Ok(mut m) = rc.try_borrow_mut() {
+                m.close(None);
+            }
+            break;
+        }
         unsafe {
             let _ = TranslateMessage(&msg);
             DispatchMessageW(&msg);
