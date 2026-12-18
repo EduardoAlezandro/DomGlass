@@ -4,13 +4,24 @@
 //!   --monitor x,y  only the monitor holding that point gets a bar (tests: the secondary monitor)
 //!   --seconds n    closes cleanly after n seconds (tests)
 //!   --dock-shown   the dock does not hide itself (tests: a screenshot without moving the pointer)
+//!   --open name    opens a panel without a click: control, notifications, tray or menu (tests)
+//!   --tray-host    DomGlass creates its own Shell_TrayWnd and hosts the tray icons (off: the C# DomGlass or explorer owns them)
 //! Log: %TEMP%\domglass-rs.log
 
 #![windows_subsystem = "windows"]
 
+mod actions;
 mod bar;
+mod control;
 mod dock;
 mod logic;
+mod media;
+mod notif;
+mod panel;
+mod sys;
+mod topbar;
+mod tray;
+mod ui;
 mod winlist;
 
 use std::io::Write;
@@ -73,12 +84,14 @@ fn main() {
     let only = arg("--monitor").and_then(|s| logic::parse_point(&s));
     let dock_shown = args.iter().any(|a| a == "--dock-shown");
     let seconds: Option<u64> = arg("--seconds").and_then(|s| s.parse().ok());
+    let open_panel = arg("--open");
+    let tray_host = args.iter().any(|a| a == "--tray-host");
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    if let Err(e) = bar::register_class().and_then(|_| dock::register_class()) {
+    if let Err(e) = bar::register_class().and_then(|_| dock::register_class()).and_then(|_| panel::register_class()) {
         log::error!("register class: {e}");
         return;
     }
@@ -95,6 +108,15 @@ fn main() {
             Err(e) => log::error!("dock on {r:?}: {e}"),
         }
     }
+    // topo: now playing and notifications are read by workers; the tray host is off unless asked for (see tray.rs)
+    media::start();
+    notif::start();
+    if tray_host && let Err(e) = tray::start_host() {
+        log::error!("tray host: {e}");
+    }
+    if let Some(name) = open_panel {
+        bar::open_panel(&name);
+    }
     log::info!("bars and docks on screen {} ms after main", started.elapsed().as_millis());
 
     unsafe {
@@ -102,6 +124,7 @@ fn main() {
         let mut msg = MSG::default();
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER && msg.hwnd.is_invalid() {
+                tray::tick();
                 bar::BARS.with_borrow_mut(|v| v.iter_mut().for_each(bar::Bar::tick));
                 dock::DOCKS.with_borrow_mut(|v| v.iter_mut().for_each(dock::Dock::refresh));
                 if seconds.is_some_and(|s| started.elapsed().as_secs() >= s) {
@@ -114,6 +137,8 @@ fn main() {
         }
     }
     dock::close_all();
+    panel::close_all();
+    tray::stop_host();
     bar::close_all();
     log::info!("closed cleanly");
 }

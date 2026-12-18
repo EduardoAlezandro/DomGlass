@@ -10,4 +10,5 @@ description = "DomGlass: top bar, dock and panels in glass for Windows 11 (Rust 
 log.workspace = true
 windows.workspace = true
 windows-core.workspace = true
+windows-numerics.workspace = true
 rf-glass = { path = "../rf-glass" }

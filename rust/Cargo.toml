@@ -13,6 +13,7 @@ log = "0.4"
 crossbeam-channel = "0.5"
 windows-core = "0.62"
 windows-collections = "0.3"
+windows-numerics = "0.3"
 # Only what rf-glass and the shell use. Add a feature here when a new API is needed, never the whole list.
 windows = { version = "0.62", features = [
     # rf-glass: screen capture, D3D11 + DXGI + DirectComposition swap chain, the capture permission
@@ -53,6 +54,34 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_ProcessStatus",
     "Win32_Storage_FileSystem",
+    # topo: Core Audio volume, DDC/CI brightness, WinRT media/radios/notifications/network, tray host, power, registry, IP Helper, PDH (GPU)
+    "Win32_Media_Audio",
+    "Win32_Media_Audio_Endpoints",
+    "Win32_System_Power",
+    "Win32_System_Registry",
+    "Win32_System_Time",
+    "Win32_System_Com_StructuredStorage",
+    "Win32_System_Variant",
+    "Win32_UI_Shell_PropertiesSystem",
+    "Foundation_Numerics",
+    "Win32_System_Shutdown",
+    "Win32_System_DataExchange",
+    "Win32_System_Performance",
+    "Win32_NetworkManagement_IpHelper",
+    "Win32_NetworkManagement_Ndis",
+    "Win32_Networking_WinSock",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Media_Control",
+    "Media_Devices",
+    "Devices_Enumeration",
+    "Devices_Radios",
+    "Networking_Connectivity",
+    "UI_Notifications",
+    "UI_Notifications_Management",
+    "ApplicationModel",
+    "Storage_Streams",
+    "Graphics_Imaging",
+    "Foundation_Collections",
 ] }
 
 [profile.release]
