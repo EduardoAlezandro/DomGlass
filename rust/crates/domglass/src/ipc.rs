@@ -50,9 +50,7 @@ pub fn dispatch(c: Cmd) {
         Cmd::Search => crate::launcher::toggle(),
         Cmd::Launchpad => crate::launchpad::toggle(),
         Cmd::Previews => crate::dock::peek(),
-        // ponytail: wired at merge. The control center, the notifications and the tray flyout belong to the top-bar half of the port
-        // (crate::actions::*); until it lands, the command is logged and nothing opens.
-        Cmd::Control | Cmd::Notifications | Cmd::Tray => log::info!("--open {}: not wired yet (top-bar half of the port)", c.name()),
+        Cmd::Control | Cmd::Notifications | Cmd::Tray => crate::bar::open_panel(c.name()),
     }
 }
 

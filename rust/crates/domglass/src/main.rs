@@ -9,12 +9,15 @@
 //!   --hide-taskbar    hides the Windows taskbar (default: as --winkey; never in a test run)
 //! Commands for a running instance or for the exe alone:
 //!   --exit | --open search|launchpad|control|notifications|tray|previews | --startup on|off | --selftest | --restore-taskbar
+//!   --tray-host       DomGlass hosts the tray icons itself (own Shell_TrayWnd; off: the C# DomGlass or explorer owns them)
 //! `DOMGLASS_CONFIG_DIR` points the settings and the file index at another folder (tests). Log: %TEMP%\domglass-rs.log
 
 #![windows_subsystem = "windows"]
 
+mod actions;
 mod app;
 mod bar;
+mod control;
 mod dock;
 mod fileindex;
 mod icons;
@@ -28,6 +31,13 @@ mod settings;
 mod settings_win;
 mod ui;
 mod winkey;
+mod media;
+mod notif;
+mod panel;
+mod sys;
+mod topbar;
+mod tray;
+mod draw;
 mod winlist;
 
 use std::io::Write;
@@ -101,16 +111,23 @@ fn main() {
     let normal = !test_run && !csharp;
     app::set_opts(app::Opts { only, dock_shown: has("--dock-shown"), taskbar: has("--hide-taskbar") || normal });
     settings::load();
+    let tray_host = has("--tray-host");
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    if let Err(e) = bar::register_class().and_then(|_| dock::register_class()).and_then(|_| ui::register_popup_class()) {
+    if let Err(e) = bar::register_class().and_then(|_| dock::register_class()).and_then(|_| ui::register_popup_class()).and_then(|_| panel::register_class()) {
         log::error!("register class: {e}");
         return;
     }
     app::rebuild();
+    // topo: now playing and notifications are read by workers; the tray host is off unless asked for (see tray.rs)
+    media::start();
+    notif::start();
+    if tray_host && let Err(e) = tray::start_host() {
+        log::error!("tray host: {e}");
+    }
     log::info!("bars and docks on screen {} ms after main", started.elapsed().as_millis());
 
     launcher::warm();
@@ -131,6 +148,7 @@ fn main() {
         'run: while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.hwnd.is_invalid() {
                 if msg.message == WM_TIMER {
+                    tray::tick();
                     bar::BARS.with_borrow_mut(|v| v.iter_mut().for_each(bar::Bar::tick));
                     dock::DOCKS.with_borrow_mut(|v| v.iter_mut().for_each(dock::Dock::refresh));
                     ticks += 1;
@@ -160,6 +178,8 @@ fn main() {
     launchpad::close_all();
     settings_win::close_all();
     dock::close_all();
+    panel::close_all();
+    tray::stop_host();
     bar::close_all();
     app::taskbar::restore();
     log::info!("closed cleanly");
