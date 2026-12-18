@@ -8,7 +8,7 @@
 //!   --winkey          the Windows key opens the search (default: on in a normal run with no C# DomGlass running)
 //!   --hide-taskbar    hides the Windows taskbar (default: as --winkey; never in a test run)
 //! Commands for a running instance or for the exe alone:
-//!   --exit | --open search|launchpad|control|notifications|tray|previews|genie | --startup on|off | --selftest | --restore-taskbar
+//!   --exit | --open search|launchpad|control|notifications|tray|previews|genie|explorer | --startup on|off | --selftest | --restore-taskbar
 //!   --tray-host       DomGlass hosts the tray icons itself (own Shell_TrayWnd; off: the C# DomGlass or explorer owns them)
 //! `DOMGLASS_CONFIG_DIR` points the settings and the file index at another folder (tests). Log: %TEMP%\domglass-rs.log
 
@@ -20,6 +20,7 @@ mod app;
 mod bar;
 mod control;
 mod dock;
+mod explorer;
 mod fileindex;
 mod fullscreen;
 mod genie;
@@ -187,6 +188,7 @@ fn main() {
     }
     previews::close_all();
     launcher::close_all();
+    explorer::close_all();
     launchpad::close_all();
     settings_win::close_all();
     genie::close_all();

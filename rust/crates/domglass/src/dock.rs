@@ -787,6 +787,7 @@ const ID_LAUNCHPAD: usize = 12;
 const ID_WINSET: usize = 13;
 const ID_OWN: usize = 14;
 const ID_QUIT: usize = 15;
+const ID_FILES: usize = 16;
 
 /// Shows the menu at the pointer and runs the choice. Called with no borrow of `DOCKS` held: the menu loop pumps messages.
 // ponytail: the Win32 menu, not the glass one of the C#; draw it with ui::Win when it must match.
@@ -816,6 +817,7 @@ fn context_menu(hwnd: HWND, target: Target) {
             Target::Empty => {
                 add(ID_TASKMGR, "Gerenciador de Tarefas", MF_ENABLED);
                 add(ID_SEARCH, "Pesquisar", MF_ENABLED);
+                add(ID_FILES, "Arquivos", MF_ENABLED);
                 add(ID_LAUNCHPAD, "Launchpad", MF_ENABLED);
                 let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
                 add(ID_WINSET, "Configurações do Windows", MF_ENABLED);
@@ -851,6 +853,7 @@ fn context_menu(hwnd: HWND, target: Target) {
             }
             (ID_TASKMGR, _) => run("taskmgr.exe"),
             (ID_SEARCH, _) => crate::launcher::toggle(),
+            (ID_FILES, _) => crate::explorer::toggle(),
             (ID_LAUNCHPAD, _) => launchpad::toggle(),
             (ID_WINSET, _) => run("ms-settings:"),
             (ID_OWN, _) => crate::settings_win::open(),

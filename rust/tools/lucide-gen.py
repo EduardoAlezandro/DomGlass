@@ -21,6 +21,7 @@ NAMES = sorted(
     bell bluetooth calculator check chevron-down chevron-up coffee contrast ethernet-port layout-grid lock menu monitor moon
     music-2 pause plane play power rotate-ccw search settings skip-back skip-forward sun volume-1 volume-2 volume-x wifi
     wifi-off x zap
+    chevron-left chevron-right clock download file file-text folder hard-drive house image list music video
     """.split()
 )
 

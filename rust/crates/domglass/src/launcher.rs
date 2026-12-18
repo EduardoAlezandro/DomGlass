@@ -567,7 +567,14 @@ impl Launcher {
         match (act, path) {
             (Act::CopyValue, _) => ui::set_clipboard(self.win.hwnd, &it.target),
             (Act::CopyPath, Some(p)) => ui::set_clipboard(self.win.hwnd, &p),
-            (Act::Location, Some(p)) => search::show_location(&p),
+            (Act::Location, Some(p)) => {
+                // DomGlass's own file manager, the file or folder selected in the folder it is in
+                let path = std::path::Path::new(&p);
+                match (path.parent(), path.file_name()) {
+                    (Some(dir), Some(name)) => crate::explorer::open_at(&dir.to_string_lossy(), Some(&name.to_string_lossy())),
+                    _ => crate::explorer::open_at(&p, None),
+                }
+            }
             (Act::Admin, Some(p)) => search::run_admin(&p),
             _ => search::open(&it.target),
         }
