@@ -1,0 +1,149 @@
+//! One instance, and the commands it takes from outside (C#: App.Main): `--exit` and `--open <panel>` signal named events of the
+//! running instance, whose waiter thread turns them into a thread message for the UI thread. The names carry `Rs` so the Rust
+//! instance and the C# one can run side by side while the port is tested: neither answers the other's `--exit` or `--open`.
+
+use windows::Win32::Foundation::{HANDLE, WAIT_OBJECT_0};
+use windows::Win32::System::Threading::{CreateEventW, CreateMutexW, EVENT_MODIFY_STATE, INFINITE, OpenEventW, OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE, SetEvent, WaitForMultipleObjects};
+use windows::Win32::UI::WindowsAndMessaging::{PostThreadMessageW, WM_APP};
+use windows::core::HSTRING;
+
+/// Posted to the UI thread: `wParam` 0 = exit, `n` = panel `n - 1`.
+pub const WM_OPEN: u32 = WM_APP + 10;
+
+/// A panel `--open` can show.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Cmd {
+    Search,
+    Launchpad,
+    Control,
+    Notifications,
+    Tray,
+    Previews,
+}
+
+impl Cmd {
+    pub const ALL: [Cmd; 6] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Cmd::Search => "search",
+            Cmd::Launchpad => "launchpad",
+            Cmd::Control => "control",
+            Cmd::Notifications => "notifications",
+            Cmd::Tray => "tray",
+            Cmd::Previews => "previews",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Cmd> {
+        Cmd::ALL.into_iter().find(|c| c.name() == s)
+    }
+
+    fn event(self) -> String {
+        format!("DomGlass.Rs.Open.{}", self.name())
+    }
+}
+
+/// Runs a command on the UI thread.
+pub fn dispatch(c: Cmd) {
+    match c {
+        Cmd::Search => crate::launcher::toggle(),
+        Cmd::Launchpad => crate::launchpad::toggle(),
+        Cmd::Previews => crate::dock::peek(),
+        // ponytail: wired at merge. The control center, the notifications and the tray flyout belong to the top-bar half of the port
+        // (crate::actions::*); until it lands, the command is logged and nothing opens.
+        Cmd::Control | Cmd::Notifications | Cmd::Tray => log::info!("--open {}: not wired yet (top-bar half of the port)", c.name()),
+    }
+}
+
+const EXIT_EVENT: &str = "DomGlass.Rs.Exit";
+const MUTEX: &str = "DomGlass.Rs.SingleInstance";
+
+/// True for the first instance (the mutex stays held until the process ends); false when another one is running.
+pub fn first_instance() -> bool {
+    unsafe {
+        match CreateMutexW(None, true, &HSTRING::from(MUTEX)) {
+            // the handle has no Drop: the mutex stays held for the life of the process
+            Ok(_) => windows::Win32::Foundation::GetLastError() != windows::Win32::Foundation::ERROR_ALREADY_EXISTS,
+            Err(_) => true,
+        }
+    }
+}
+
+/// Is the C# DomGlass running? Two shells would fight over the Windows key and the taskbar, so the Rust one leaves those alone.
+pub fn csharp_running() -> bool {
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from("DomGlass.SingleInstance")).is_ok() } // SYNCHRONIZE
+}
+
+fn signal(name: &str) -> bool {
+    unsafe {
+        match OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(name)) {
+            Ok(h) => SetEvent(h).is_ok(),
+            Err(_) => false,
+        }
+    }
+}
+
+/// `--exit`: asks the running instance to close cleanly.
+pub fn send_exit() -> bool {
+    signal(EXIT_EVENT)
+}
+
+/// `--open <panel>`: asks the running instance to show a panel.
+pub fn send(c: Cmd) -> bool {
+    signal(&c.event())
+}
+
+/// The waiter thread: blocks on the events and posts what it hears to the UI thread `tid`.
+pub fn serve(tid: u32) {
+    let names: Vec<String> = std::iter::once(EXIT_EVENT.to_string()).chain(Cmd::ALL.iter().map(|c| c.event())).collect();
+    let mut handles: Vec<isize> = Vec::new();
+    for n in &names {
+        match unsafe { CreateEventW(None, false, false, &HSTRING::from(n.as_str())) } {
+            Ok(h) => handles.push(h.0 as isize),
+            Err(e) => {
+                log::warn!("ipc: event {n}: {e}");
+                return;
+            }
+        }
+    }
+    let _ = std::thread::Builder::new().name("DomGlass.Ipc".into()).spawn(move || {
+        let hs: Vec<HANDLE> = handles.iter().map(|&h| HANDLE(h as *mut _)).collect();
+        loop {
+            let r = unsafe { WaitForMultipleObjects(&hs, false, INFINITE) };
+            let i = r.0.wrapping_sub(WAIT_OBJECT_0.0) as usize;
+            if i >= hs.len() {
+                break;
+            }
+            unsafe {
+                let _ = PostThreadMessageW(tid, WM_OPEN, windows::Win32::Foundation::WPARAM(i), windows::Win32::Foundation::LPARAM(0));
+            }
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_panel_name_round_trips() {
+        for c in Cmd::ALL {
+            assert_eq!(Cmd::parse(c.name()), Some(c));
+        }
+        assert_eq!(Cmd::parse("menu"), None);
+        assert_eq!(Cmd::parse(""), None);
+        assert_eq!(Cmd::ALL.len(), 6);
+    }
+
+    #[test]
+    fn rust_and_csharp_instances_do_not_share_names() {
+        assert!(Cmd::Search.event().starts_with("DomGlass.Rs.Open."));
+        assert_ne!(MUTEX, "DomGlass.SingleInstance");
+    }
+
+    #[test]
+    fn signalling_nobody_is_not_an_error() {
+        assert!(!signal("DomGlass.Rs.Test.Nobody.Listens"));
+    }
+}

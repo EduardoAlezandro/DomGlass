@@ -53,6 +53,14 @@ windows = { version = "0.62", features = [
     "Win32_System_SystemInformation",
     "Win32_System_ProcessStatus",
     "Win32_Storage_FileSystem",
+    # dock-busca: typing and mouse tracking, the clipboard, the Run key, the file index watcher, the open-file dialog
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_Registry",
+    "Win32_System_IO",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_UI_Controls_Dialogs",
 ] }
 
 [profile.release]
