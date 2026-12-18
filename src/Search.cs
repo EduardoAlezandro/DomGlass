@@ -306,14 +306,18 @@ static class ShellIcons
         {
             var iid = typeof(IShellItemImageFactory).GUID;
             SHCreateItemFromParsingName(name, IntPtr.Zero, ref iid, out var f);
-            if (f.GetImage(new SIZE { cx = px, cy = px }, 0x5, out var hbm) == 0) // SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY
+            // Exact size, no SIIGBF_BIGGERSIZEOK: that flag hands back 256 px bitmaps, ~7x the memory for every preloaded app.
+            if (f.GetImage(new SIZE { cx = px, cy = px }, 0x4, out var hbm) == 0) // SIIGBF_ICONONLY
             {
                 try
                 {
                     GetObject(hbm, Marshal.SizeOf<BITMAP>(), out var bm);
-                    var bmp = BitmapSource.Create(bm.bmWidth, bm.bmHeight, 96, 96, PixelFormats.Pbgra32, null, bm.bmBits, bm.bmWidthBytes * bm.bmHeight, bm.bmWidthBytes);
-                    // DIB sections come bottom-up: flip back.
-                    src = new TransformedBitmap(bmp, new ScaleTransform(1, -1));
+                    // DIB sections come bottom-up: copy the rows flipped into one compact buffer (a TransformedBitmap
+                    // would keep the source bitmap alive next to the flipped one).
+                    int stride = bm.bmWidthBytes, h = Math.Abs(bm.bmHeight);
+                    var pixels = new byte[stride * h];
+                    for (int y = 0; y < h; y++) Marshal.Copy(bm.bmBits + (h - 1 - y) * stride, pixels, y * stride, stride);
+                    src = BitmapSource.Create(bm.bmWidth, h, 96, 96, PixelFormats.Pbgra32, null, pixels, stride);
                     src.Freeze();
                 }
                 finally { DeleteObject(hbm); }

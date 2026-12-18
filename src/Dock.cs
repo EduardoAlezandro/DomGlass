@@ -36,7 +36,9 @@ sealed class Dock : ShellWindow
 
     public Dock(Forms.Screen screen) : base(screen)
     {
-        Content = Surface(items);
+        var surface = Surface(items);
+        surface.ContextMenu = StandardMenu(); // right click on the dock's free space; app icons keep their own menu
+        Content = surface;
         All.Add(this);
         peek.Tick += (_, _) => { peek.Stop(); if (peekAt?.IsMouseOver == true) ShowPreview(peekAt); };
         Closed += (_, _) => { All.Remove(this); peek.Stop(); Previews.Dismiss(); };
@@ -61,7 +63,7 @@ sealed class Dock : ShellWindow
         bool onScreen = p.X >= b.Left && p.X < b.Right && p.Y >= b.Top && p.Y < b.Bottom;
         bool atEdge = onScreen && p.Y >= b.Bottom - 2;
         bool overDock = onScreen && shown && p.X >= dockX - 24 && p.X <= dockX + dockW + 24 && p.Y >= shownY - 24;
-        bool menuOpen = items.Children.OfType<Button>().Any(x => x.ContextMenu?.IsOpen == true);
+        bool menuOpen = ((FrameworkElement)Content).ContextMenu?.IsOpen == true || items.Children.OfType<Button>().Any(x => x.ContextMenu?.IsOpen == true);
         if (atEdge || overDock || menuOpen || Held || Previews.Open) lastNear = DateTime.Now;
 
         if (!shown && (atEdge || Held)) Slide(true);

@@ -82,6 +82,7 @@ sealed class TopBar : ShellWindow
         grid.Children.Add(right);
         var surface = Surface(grid);
         surface.Padding = new Thickness(6, 0, 6, 0);
+        surface.ContextMenu = StandardMenu(); // right click anywhere on the bar, like the Windows taskbar
         Content = surface;
 
         timer.Tick += (_, _) => Tick();
@@ -94,23 +95,13 @@ sealed class TopBar : ShellWindow
     protected override double ThicknessDip => 34;
     protected override void Place(Native.RECT r) => MoveTo(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
 
-    /// The ≡ button: search, Launchpad, DomGlass settings, quit.
+    /// The ≡ button: the same standard menu the right click on the bar and the dock opens.
     static void OpenMenu(Button anchor)
     {
-        var m = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
-        m.Items.Add(Item("Pesquisar", "", Launcher.Toggle));
-        m.Items.Add(Item("Launchpad", "", Launchpad.Toggle));
-        m.Items.Add(new Separator());
-        m.Items.Add(Item("Configurações do DomGlass", "", SettingsWindow.Open));
-        m.Items.Add(Item("Sair do DomGlass", "", () => App.Current.Shutdown()));
+        var m = StandardMenu();
+        m.PlacementTarget = anchor;
+        m.Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom;
         m.IsOpen = true;
-
-        static MenuItem Item(string text, string glyph, Action click)
-        {
-            var i = new MenuItem { Header = text, Icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") } };
-            i.Click += (_, _) => click();
-            return i;
-        }
     }
 
     static Button Small(string glyph, string tip, Action click)

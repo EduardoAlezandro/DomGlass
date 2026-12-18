@@ -153,6 +153,32 @@ abstract class ShellWindow : Window
         return b;
     }
 
+    /// Right click on the bar or the dock (and the ≡ button): the standard options, Task Manager included.
+    internal static ContextMenu StandardMenu()
+    {
+        var m = new ContextMenu();
+        m.Items.Add(Item("Gerenciador de Tarefas", "", () => Start("taskmgr.exe")));
+        m.Items.Add(Item("Pesquisar", "", Launcher.Toggle));
+        m.Items.Add(Item("Launchpad", "", Launchpad.Toggle));
+        m.Items.Add(new Separator());
+        m.Items.Add(Item("Configurações do Windows", "", () => Start("ms-settings:")));
+        m.Items.Add(Item("Configurações do DomGlass", "", SettingsWindow.Open));
+        m.Items.Add(Item("Sair do DomGlass", "", () => App.Current.Shutdown()));
+        return m;
+
+        static MenuItem Item(string text, string glyph, Action click)
+        {
+            var i = new MenuItem { Header = text, Icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") } };
+            i.Click += (_, _) => click();
+            return i;
+        }
+        static void Start(string target)
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(target) { UseShellExecute = true }); }
+            catch { /* blocked by policy or cancelled at the UAC prompt */ }
+        }
+    }
+
     protected static StackPanel Row(HorizontalAlignment align, params UIElement[] items)
     {
         var p = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = align, VerticalAlignment = VerticalAlignment.Center };
