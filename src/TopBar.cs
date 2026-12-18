@@ -20,7 +20,8 @@ sealed class TopBar : ShellWindow
     readonly TextBlock clock = new() { FontFamily = UiFont, FontSize = 13, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     readonly TextBlock battery = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
     readonly System.Windows.Shapes.Ellipse badge = new() { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -1, -3, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
-    readonly Button net, sound, play, prev, next;
+    readonly Button play, prev, next;
+    readonly TextBlock sound = new() { Text = "", VerticalAlignment = VerticalAlignment.Center }, net = new() { Text = "", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
     readonly Border media;
     readonly TextBlock song = new() { MaxWidth = 120, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
     readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
@@ -54,8 +55,13 @@ sealed class TopBar : ShellWindow
                 song, prev, play, next),
         };
 
-        sound = IconButton("", "Som", ControlCenter.Toggle);
-        net = IconButton("", "Central de controle", ControlCenter.Toggle);
+        // Sound + network share one tab: one hover highlight, one click (opens the control center).
+        var status = new Button
+        {
+            Style = (Style)Application.Current.Resources["Glass"], ToolTip = "Central de controle",
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { sound, net } },
+        };
+        status.Click += (_, _) => ControlCenter.Toggle();
 
         // Clock + bell are one button; while the notification panel is open the clock moves into it (big).
         badge.Fill = App.Config.AccentBrush;
@@ -69,7 +75,7 @@ sealed class TopBar : ShellWindow
         NotificationCenter.OpenChanged += open => clock.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 0 : 1, TimeSpan.FromMilliseconds(200)));
 
         var left = Row(HorizontalAlignment.Left, menu, title);
-        var right = Row(HorizontalAlignment.Right, chevron, media, battery, sound, net, notif);
+        var right = Row(HorizontalAlignment.Right, chevron, media, battery, status, notif);
 
         var grid = new Grid();
         grid.Children.Add(left);
@@ -128,8 +134,8 @@ sealed class TopBar : ShellWindow
             : $"{(int)(p.BatteryLifePercent * 100)}%{(p.PowerLineStatus == Forms.PowerLineStatus.Online ? " ⚡" : "")}";
 
         if (tick % 4 == 0) Volume.Reload(); // default output may change (headset, USB)
-        sound.Content = SoundGlyph(Volume.Muted ? 0 : Volume.Level);
-        if (tick % 10 == 0) { net.Content = NetGlyph(); _ = RefreshBadge(); }
+        sound.Text = SoundGlyph(Volume.Muted ? 0 : Volume.Level);
+        if (tick % 10 == 0) { net.Text = NetGlyph(); _ = RefreshBadge(); }
         if (tick % 2 == 0) _ = RefreshMedia();
         tick++;
     }

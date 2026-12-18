@@ -5,6 +5,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using Forms = System.Windows.Forms;
 
 namespace DomGlass;
 
@@ -62,9 +63,10 @@ sealed class Launcher : GlassPopup
         VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel); // smooth scrolling instead of item jumps
         SmoothScroll.AttachTo(list);
 
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 18, 14), Opacity = 0.75 };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 18, 14), Opacity = 0.9 };
         footer.Children.Add(KeyHint("↵", "Abrir"));
         footer.Children.Add(KeyHint("Ctrl ↵", "Mostrar na pasta"));
+        footer.Children.Add(KeyHint("Ctrl ±", "Zoom"));
         footer.Children.Add(KeyHint("Esc", "Fechar"));
 
         var bottom = new StackPanel { Children = { Hairline(new Thickness(18, 4, 18, 0)), footer } };
@@ -77,7 +79,10 @@ sealed class Launcher : GlassPopup
         root.Children.Add(bottom);
         root.Children.Add(list);
         GlassTint = 0; // fully clear glass: only the blur of what is behind
+        root.LayoutTransform = zoom;
         Content = ShellWindow.Surface(root, 18, clear: true);
+        // Zoom (icons + text): Ctrl+wheel, Ctrl +/-, Ctrl 0 resets. Kept per monitor.
+        PreviewMouseWheel += (_, e) => { if (Keyboard.Modifiers.HasFlag(ModifierKeys.Control)) { e.Handled = true; Zoom(e.Delta > 0 ? 0.1 : -0.1); } };
 
         box.TextChanged += (_, _) =>
         {
@@ -105,9 +110,12 @@ sealed class Launcher : GlassPopup
         {
             Dock.Held = IsVisible; // the dock rises with the search
             if (IsVisible || ActualWidth < MinWidth) return;
-            if (Math.Abs(ActualWidth - App.Config.SearchWidth) < 1 && Math.Abs(ActualHeight - App.Config.SearchHeight) < 1) return;
-            App.Config.SearchWidth = ActualWidth;
-            App.Config.SearchHeight = ActualHeight;
+            // Saved for the monitor it ended up on (it may have been dragged to the other one).
+            var l = Layout(Settings.Key(Forms.Screen.FromHandle(Hwnd)));
+            if (Math.Abs(ActualWidth - l.Width) < 1 && Math.Abs(ActualHeight - l.Height) < 1 && l.Zoom == zoom.ScaleX) return;
+            l.Width = ActualWidth;
+            l.Height = ActualHeight;
+            l.Zoom = zoom.ScaleX;
             App.Config.Save();
         };
         list.PreviewMouseLeftButtonUp += (_, e) =>
@@ -130,14 +138,14 @@ sealed class Launcher : GlassPopup
     {
         var cap = new Border
         {
-            Child = new TextBlock { Text = key, FontSize = 11, FontWeight = FontWeights.SemiBold },
-            Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(5), Margin = new Thickness(0, 0, 6, 0),
+            Child = new TextBlock { Text = key, FontSize = 13, FontWeight = FontWeights.SemiBold },
+            Padding = new Thickness(8, 2, 8, 3), CornerRadius = new CornerRadius(6), Margin = new Thickness(0, 0, 8, 0),
             Background = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
             BorderBrush = new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
         };
         var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 0, 0) };
         row.Children.Add(cap);
-        row.Children.Add(new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        row.Children.Add(new TextBlock { Text = label, FontSize = 13.5, VerticalAlignment = VerticalAlignment.Center });
         return row;
     }
 
@@ -148,10 +156,26 @@ sealed class Launcher : GlassPopup
         box.Clear();
         _ = Search("");
         var (wa, s) = UnderMouse();
-        int w = (int)(App.Config.SearchWidth * s), h = (int)(App.Config.SearchHeight * s);
+        var l = Layout(Settings.Key(Forms.Screen.FromPoint(Forms.Cursor.Position)));
+        zoom.ScaleX = zoom.ScaleY = l.Zoom;
+        int w = (int)(l.Width * s), h = (int)(l.Height * s);
         ShowAt(wa.X + (wa.Width - w) / 2, wa.Y + (int)(wa.Height * 0.12), w, h);
         box.Focus();
         Keyboard.Focus(box);
+    }
+
+    readonly ScaleTransform zoom = new(1, 1);
+
+    static SearchLayout Layout(string monitor)
+    {
+        if (!App.Config.SearchLayouts.TryGetValue(monitor, out var l)) App.Config.SearchLayouts[monitor] = l = new SearchLayout();
+        return l;
+    }
+
+    void Zoom(double delta)
+    {
+        double z = delta == 0 ? 1 : Math.Round(Math.Clamp(zoom.ScaleX + delta, 0.7, 1.6), 2);
+        zoom.ScaleX = zoom.ScaleY = z;
     }
 
     async Task Search(string text)
@@ -228,6 +252,9 @@ sealed class Launcher : GlassPopup
             case Key.PageDown: Move(8); break;
             case Key.PageUp: Move(-8); break;
             case Key.Escape: Dismiss(); break;
+            case Key.OemPlus or Key.Add when Keyboard.Modifiers.HasFlag(ModifierKeys.Control): Zoom(0.1); break;
+            case Key.OemMinus or Key.Subtract when Keyboard.Modifiers.HasFlag(ModifierKeys.Control): Zoom(-0.1); break;
+            case Key.D0 or Key.NumPad0 when Keyboard.Modifiers.HasFlag(ModifierKeys.Control): Zoom(0); break;
             case Key.Enter:
                 if (list.SelectedItem is Result { IsHeader: false } r) OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
                 break;

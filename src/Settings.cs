@@ -17,9 +17,8 @@ public sealed class Settings
     public bool WinKeyOpensSearch { get; set; } = true;
     /// Dark tint over the blur, 0–90 %. Low = clear glass, high = smoky glass.
     public int GlassOpacity { get; set; } = 10;
-    /// Search window size (DIP), remembered after the user resizes it by the edges.
-    public double SearchWidth { get; set; } = 720;
-    public double SearchHeight { get; set; } = 560;
+    /// Search size (DIP) and zoom per monitor (Key(screen)), remembered when it closes.
+    public Dictionary<string, SearchLayout> SearchLayouts { get; set; } = new();
 
     static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DomGlass", "settings.json");
 
@@ -49,4 +48,11 @@ public sealed class Settings
         Directory.CreateDirectory(Path.GetDirectoryName(FilePath)!);
         File.WriteAllText(FilePath, JsonSerializer.Serialize(this, new JsonSerializerOptions { WriteIndented = true }));
     }
+}
+
+public sealed class SearchLayout
+{
+    public double Width { get; set; } = 720;
+    public double Height { get; set; } = 560;
+    public double Zoom { get; set; } = 1;
 }

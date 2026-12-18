@@ -131,8 +131,7 @@ sealed class SettingsWindow : Window
                 HideTaskbar = hide.IsChecked == true,
                 WinKeyOpensSearch = winKey.IsChecked == true,
                 GlassOpacity = (int)glass.Value,
-                SearchWidth = App.Config.SearchWidth,
-                SearchHeight = App.Config.SearchHeight,
+                SearchLayouts = App.Config.SearchLayouts,
             });
             Close();
         }));
