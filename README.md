@@ -4,6 +4,8 @@ Barra no topo e dock de vidro escuro para Windows 11, pensados para vários moni
 
 - **Barra no topo:** menu Iniciar, título da janela ativa, data e hora, bateria, atalhos para Wi-Fi/som (Win+A), notificações (Win+N) e configurações.
 - **Dock embaixo:** apps fixados e apps abertos **naquele monitor**. Clicar foca, minimiza ou alterna entre as janelas do app. O botão direito fixa, desafixa, abre nova janela ou fecha.
+- **Busca no lugar do Iniciar:** a tecla Windows sozinha abre (Win+qualquer tecla continua do Windows; Ctrl+Esc abre o Iniciar). Sem texto, mostra os fixados e todos os apps. Com texto, mostra apps, arquivos, pastas e o resultado de contas (`12*3+4`). Enter abre, Ctrl+Enter mostra na pasta, Esc fecha.
+- **Arquivos pelo [Everything](https://www.voidtools.com/):** se ele estiver instalado (`winget install voidtools.Everything voidtools.Everything.Cli`), a busca cobre todos os discos na hora. Sem ele, usa o índice do Windows Search.
 - **Por monitor:** escolha na tela de configurações em quais monitores aparecem a barra e o dock.
 - A barra de tarefas do Windows fica escondida enquanto o Vitral roda e volta ao sair.
 - Fundo acrylic escuro nativo do Windows 11, cantos arredondados e cor de destaque configurável.

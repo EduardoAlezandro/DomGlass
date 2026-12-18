@@ -39,6 +39,8 @@ sealed class App : Application
         rehide.Tick += (_, _) => Taskbar.Hide();
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Rebuild));
         Rebuild();
+        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); // OEM code page for es.exe output
+        FileSearch.EnsureEverything();
         AppIndex.Refresh();
         Launcher.Warm();
         WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));

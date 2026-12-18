@@ -83,10 +83,51 @@ static class AppIndex
     }
 }
 
-/// Files and folders from the Windows Search index (the same index Start uses).
+/// Files and folders: Everything (voidtools) when it is running, else the Windows Search index.
 static class FileSearch
 {
-    public static List<Result> Query(string q, int max)
+    static readonly string Es = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WinGet\Links\es.exe");
+    const string EverythingExe = @"C:\Program Files\Everything\Everything.exe";
+    static readonly string[] Noise = { @"!path:\AppData\", @"!path:C:\Windows\", @"!path:\.git\", @"!path:\node_modules\", @"!path:\obj\", @"!path:\.vs\",@"!path:\$Recycle.Bin\" };
+
+    /// Everything's search needs its client running; start it quietly (tray only) if it's installed.
+    public static void EnsureEverything()
+    {
+        if (File.Exists(EverythingExe) && System.Diagnostics.Process.GetProcessesByName("Everything").Length == 0)
+            try { System.Diagnostics.Process.Start(EverythingExe, "-startup"); } catch { }
+    }
+
+    public static List<Result> Query(string q, int max) => Everything(q, max) ?? Index(q, max);
+
+    // ponytail: one es.exe process per query (~110 ms over 2M files); the Everything SDK IPC would drop the spawn cost.
+    static List<Result>? Everything(string q, int max)
+    {
+        if (!File.Exists(Es)) return null;
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo(Es)
+            {
+                RedirectStandardOutput = true, UseShellExecute = false, CreateNoWindow = true,
+                // es.exe writes redirected output in the OEM code page (850 on pt-BR).
+                StandardOutputEncoding = System.Text.Encoding.GetEncoding(CultureInfo.CurrentCulture.TextInfo.OEMCodePage),
+            };
+            foreach (var a in new[] { "-n", max.ToString(), "-sort", "date-modified-descending" }) psi.ArgumentList.Add(a);
+            foreach (var w in q.Split(' ', StringSplitOptions.RemoveEmptyEntries)) psi.ArgumentList.Add(w);
+            foreach (var n in Noise) psi.ArgumentList.Add(n);
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            var lines = p.StandardOutput.ReadToEnd().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+            p.WaitForExit(2000);
+            if (p.ExitCode != 0) return null; // 8 = Everything not running → fall back to the index
+            return lines.Select(path =>
+            {
+                bool folder = Directory.Exists(path);
+                return new Result { Title = Path.GetFileName(path), Subtitle = (folder ? "Pasta · " : "") + Path.GetDirectoryName(path), Target = path };
+            }).ToList();
+        }
+        catch { return null; }
+    }
+
+    static List<Result> Index(string q, int max)
     {
         var words = q.Split(' ', StringSplitOptions.RemoveEmptyEntries)
             .Select(w => w.Replace("'", "''").Replace("\"", "").Replace("*", "")).Where(w => w.Length > 0).ToList();
