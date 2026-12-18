@@ -22,6 +22,8 @@ public sealed class Result
     public bool IsHeader { get; init; }
     /// The best match, drawn bigger at the top.
     public bool IsTop { get; init; }
+    /// Where the icon comes from when it isn't Target: a pinned .lnk shows its app's icon, without the shortcut arrow.
+    public string? IconPath { get; init; }
 
     ImageSource? icon;
     bool loaded;
@@ -29,7 +31,7 @@ public sealed class Result
     {
         get
         {
-            if (!loaded) { loaded = true; if (!IsCalc && !IsHeader) icon = ShellIcons.Get(Target); }
+            if (!loaded) { loaded = true; if (!IsCalc && !IsHeader) icon = ShellIcons.Get(IconPath ?? Target); }
             return icon;
         }
     }

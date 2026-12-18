@@ -158,7 +158,7 @@ sealed class App : Application
                     <Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
                     <Border Background="{TemplateBinding Background}" CornerRadius="10"/>
                     <Border x:Name="h" Background="#24FFFFFF" CornerRadius="10" Opacity="0"/>
-                    <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                    <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="{TemplateBinding HorizontalContentAlignment}" VerticalAlignment="Center"/>
                   </Grid>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True">
@@ -289,9 +289,9 @@ sealed class App : Application
           <DataTemplate x:Key="ResultTemplate">
             <Grid x:Name="row" Margin="2,1">
               <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Image x:Name="icon" Source="{Binding Icon}" Width="28" Height="28" Margin="0,0,14,0"/>
+              <Image x:Name="icon" Source="{Binding Icon}" Width="32" Height="32" Margin="0,0,14,0"/>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock x:Name="title" Text="{Binding Title}" FontSize="14" Foreground="White" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="title" Text="{Binding Title}" FontSize="14.5" Foreground="White" TextTrimming="CharacterEllipsis"/>
                 <TextBlock x:Name="sub" Text="{Binding Subtitle}" FontSize="11.5" Foreground="#8CFFFFFF" TextTrimming="CharacterEllipsis"/>
               </StackPanel>
             </Grid>
@@ -314,7 +314,7 @@ sealed class App : Application
                 <Setter TargetName="title" Property="FontSize" Value="11.5"/>
                 <Setter TargetName="title" Property="FontWeight" Value="SemiBold"/>
                 <Setter TargetName="title" Property="Foreground" Value="#73FFFFFF"/>
-                <Setter TargetName="row" Property="Margin" Value="2,12,2,2"/>
+                <Setter TargetName="row" Property="Margin" Value="2,10,2,0"/>
               </DataTrigger>
             </DataTemplate.Triggers>
           </DataTemplate>
@@ -323,13 +323,15 @@ sealed class App : Application
               <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
                   <Grid>
-                    <Border x:Name="sel" CornerRadius="12" Background="#26FFFFFF" BorderBrush="#30FFFFFF" BorderThickness="1" Opacity="0"/>
+                    <Border x:Name="sel" CornerRadius="10" Background="#0BFFFFFF" BorderBrush="#59FFFFFF" BorderThickness="1" Opacity="0"/>
                     <Border x:Name="hov" CornerRadius="12" Background="#12FFFFFF" Opacity="0"/>
-                    <ContentPresenter Margin="12,6"/>
+                    <ContentPresenter Margin="12,7,30,7"/>
+                    <TextBlock x:Name="chev" Text="&#xE76C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="11" Foreground="#99FFFFFF" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,12,0" Opacity="0"/>
                   </Grid>
                   <ControlTemplate.Triggers>
                     <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hov" Property="Opacity" Value="1"/></Trigger>
                     <Trigger Property="IsSelected" Value="True">
+                      <Setter TargetName="chev" Property="Opacity" Value="1"/>
                       <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="sel" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
                       <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="sel" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
                     </Trigger>
@@ -365,6 +367,33 @@ sealed class App : Application
         </ResourceDictionary>
         """;
 
+    /// Search actions: what each kind of result offers and which keys reach them.
+    static bool SearchActionsOk()
+    {
+        static string L(List<Launcher.Act> a) => string.Join(",", a);
+        var app = new Result { Target = @"shell:AppsFolder\{6D809377-6AF0-444B-8957-A3773F02200E}\Brave\brave.exe" };
+        var store = new Result { Target = @"shell:AppsFolder\Microsoft.WindowsCalculator_8wekyb3d8bbwe!App" };
+        var calc = new Result { Target = "42", IsCalc = true };
+        var doc = new Result { Target = @"D:
+otas.txt" };
+        var exe = new Result { Target = @"D:\setup.EXE" };
+        var ok = L(Launcher.ActionsFor(app, @"C:\Program Files\Brave\brave.exe")) == "Open,Admin,Location"
+              && L(Launcher.ActionsFor(store, null)) == "Open"
+              && L(Launcher.ActionsFor(calc, null)) == "CopyValue"
+              && L(Launcher.ActionsFor(doc, doc.Target)) == "Open,Location,CopyPath"
+              && L(Launcher.ActionsFor(exe, exe.Target)) == "Open,Admin,Location,CopyPath"
+              && L(Launcher.ActionsFor(Result.Header("x"), null)) == ""
+              && Launcher.KeyAction(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.None) == Launcher.Act.Open
+              && Launcher.KeyAction(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift) == Launcher.Act.Admin
+              && Launcher.KeyAction(System.Windows.Input.Key.Enter, System.Windows.Input.ModifierKeys.Control) == Launcher.Act.Location
+              && Launcher.KeyAction(System.Windows.Input.Key.E, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift) == Launcher.Act.Location
+              && Launcher.KeyAction(System.Windows.Input.Key.C, System.Windows.Input.ModifierKeys.Control | System.Windows.Input.ModifierKeys.Shift) == Launcher.Act.CopyPath
+              && Launcher.KeyAction(System.Windows.Input.Key.C, System.Windows.Input.ModifierKeys.Control) == null
+              && Launcher.KeyAction(System.Windows.Input.Key.E, System.Windows.Input.ModifierKeys.None) == null;
+        if (!ok) Console.Error.WriteLine("search actions: FAIL");
+        return ok;
+    }
+
     /// `DomGlass.exe --selftest`: checks the pure logic (dock grouping, monitor choice). Exit code 0 = ok.
     static int SelfTest()
     {
@@ -380,6 +409,7 @@ sealed class App : Application
                && Calc.TryEval("7/2", out var c2) && c2 == "3,5"
                && Calc.TryEval("1,5 * 2", out var c3) && c3 == "3"
                && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _)
+               && SearchActionsOk()
                && Previews.Fit(1920, 1080, 216, 136) == (216, 121) && Previews.Fit(800, 1600, 216, 136) == (68, 136)
                && Previews.Fit(100, 50, 216, 136) == (100, 50) && Previews.Fit(0, 0, 216, 136) == (0, 0)
                && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity") // Salvar não pode lançar
