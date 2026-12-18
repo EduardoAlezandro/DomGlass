@@ -1,0 +1,4 @@
+# The C runtime goes inside the exe: a PC without the Visual C++ Redistributable (VCRUNTIME140.dll) still runs DomGlass and its
+# installer (DomGlass-Setup.exe is shared as one file).
+[target.x86_64-pc-windows-msvc]
+rustflags = ["-C", "target-feature=+crt-static"]
