@@ -5,7 +5,7 @@ using Windows.Devices.Radios;
 using Windows.Media.Control;
 using Windows.Networking.Connectivity;
 
-namespace Vitral;
+namespace DomGlass;
 
 /// Master volume of the default output device (Core Audio).
 static class Volume

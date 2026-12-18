@@ -5,7 +5,7 @@ using System.Windows.Media;
 using System.Windows.Shell;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 /// A glass window docked to one screen edge as an AppBar, so maximized windows stop at it.
 abstract class ShellWindow : Window
@@ -93,7 +93,7 @@ abstract class ShellWindow : Window
             Place(Strip());
             return;
         }
-        callbackMsg = Native.RegisterWindowMessage("Vitral.AppBar");
+        callbackMsg = Native.RegisterWindowMessage("DomGlass.AppBar");
         var abd = Native.NewAbd(Hwnd);
         abd.uCallbackMessage = callbackMsg;
         Native.SHAppBarMessage(Native.ABM_NEW, ref abd);

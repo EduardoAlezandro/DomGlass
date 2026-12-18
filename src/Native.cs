@@ -1,7 +1,7 @@
 using System.Runtime.InteropServices;
 using System.Text;
 
-namespace Vitral;
+namespace DomGlass;
 
 static class Native
 {

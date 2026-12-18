@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 sealed class Dock : ShellWindow
 {

@@ -6,7 +6,7 @@ using Windows.Devices.Radios;
 using Windows.Media.Control;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 /// Control center under the top bar: Wi-Fi, Bluetooth, dark mode, volume, brightness, media and power.
 sealed class ControlCenter : GlassPopup

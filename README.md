@@ -1,4 +1,4 @@
-# Vitral
+# DomGlass
 
 Barra no topo e dock de vidro escuro para Windows 11, pensados para vários monitores.
 
@@ -9,7 +9,7 @@ Barra no topo e dock de vidro escuro para Windows 11, pensados para vários moni
 - **Central de controle** (ícone de rede na barra): Wi-Fi ou rede cabeada, Bluetooth, modo escuro, volume com mudo, brilho do monitor via DDC/CI, mídia tocando (anterior, play/pausa e próxima), bloquear, suspender, reiniciar e desligar.
 - **Dock que se esconde sozinho:** aparece quando o mouse encosta na borda de baixo; as janelas maximizadas usam a tela inteira.
 - **Por monitor:** escolha na tela de configurações em quais monitores aparecem a barra e o dock.
-- A barra de tarefas do Windows fica escondida enquanto o Vitral roda e volta ao sair.
+- A barra de tarefas do Windows fica escondida enquanto o DomGlass roda e volta ao sair.
 - Vidro fosco (desfoque do que está atrás, brilho e borda clara), cantos arredondados, intensidade e cor de destaque configuráveis.
 
 ## Requisitos
@@ -21,22 +21,22 @@ Barra no topo e dock de vidro escuro para Windows 11, pensados para vários moni
 
 ```powershell
 dotnet build -c Release
-.\bin\Release\net8.0-windows10.0.19041.0\Vitral.exe
+.\bin\Release\net8.0-windows10.0.19041.0\DomGlass.exe
 ```
 
 | Comando | O que faz |
 |---|---|
-| `Vitral.exe` | Inicia (só uma instância) |
-| `Vitral.exe --exit` | Fecha a instância que está rodando e devolve a barra de tarefas |
-| `Vitral.exe --selftest` | Testa a lógica de agrupamento do dock e a escolha de monitores (código de saída 0 = ok) |
+| `DomGlass.exe` | Inicia (só uma instância) |
+| `DomGlass.exe --exit` | Fecha a instância que está rodando e devolve a barra de tarefas |
+| `DomGlass.exe --selftest` | Testa a lógica de agrupamento do dock e a escolha de monitores (código de saída 0 = ok) |
 
-As configurações ficam em `%APPDATA%\Vitral\settings.json`.
+As configurações ficam em `%APPDATA%\DomGlass\settings.json`.
 
 ## Limitações conhecidas
 
 - Apps da Store (UWP) aparecem todos como `ApplicationFrameHost` no dock.
 - A lista de janelas é atualizada a cada 1 s (por polling, não por eventos).
-- Se o Vitral for encerrado à força (Gerenciador de Tarefas), a barra do Windows pode continuar escondida. Rode `Vitral.exe` e saia pelas configurações, ou reinicie o Explorer.
+- Se o DomGlass for encerrado à força (Gerenciador de Tarefas), a barra do Windows pode continuar escondida. Rode `DomGlass.exe` e saia pelas configurações, ou reinicie o Explorer.
 
 ## Licença
 

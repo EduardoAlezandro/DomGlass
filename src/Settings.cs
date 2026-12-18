@@ -3,7 +3,7 @@ using System.Text.Json;
 using System.Windows.Media;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 public sealed class Settings
 {
@@ -13,12 +13,12 @@ public sealed class Settings
     public List<string> Pinned { get; set; } = new() { Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "explorer.exe") };
     public string Accent { get; set; } = "#7C5CFF";
     public bool HideTaskbar { get; set; } = true;
-    /// Tapping the Windows key opens Vitral's search instead of Start (Ctrl+Esc still opens Start).
+    /// Tapping the Windows key opens DomGlass's search instead of Start (Ctrl+Esc still opens Start).
     public bool WinKeyOpensSearch { get; set; } = true;
     /// Dark tint over the blur, 0–90 %. Low = clear glass, high = smoky glass.
     public int GlassOpacity { get; set; } = 10;
 
-    static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitral", "settings.json");
+    static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DomGlass", "settings.json");
 
     // ponytail: monitors keyed by resolution + position (DISPLAYn numbers change between boots); rearranging monitors falls back to the primary default.
     public static string Key(Forms.Screen s) => $"{s.Bounds.Width}x{s.Bounds.Height}@{s.Bounds.X},{s.Bounds.Y}";

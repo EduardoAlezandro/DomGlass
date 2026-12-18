@@ -6,7 +6,7 @@ using System.Windows.Media;
 using System.Windows.Media.Imaging;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 sealed record AppWindow(IntPtr Hwnd, string Title, string Exe, string Monitor);
 

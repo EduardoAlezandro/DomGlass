@@ -5,7 +5,7 @@ using System.Windows.Controls;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 sealed class TopBar : ShellWindow
 {
@@ -26,7 +26,7 @@ sealed class TopBar : ShellWindow
             battery,
             net = IconButton("", "Central de controle", ControlCenter.Toggle),
             IconButton("", "Notificações", () => Native.SendKeys(Native.VK_LWIN, (byte)'N')),
-            IconButton("", "Configurações do Vitral", SettingsWindow.Open));
+            IconButton("", "Configurações do DomGlass", SettingsWindow.Open));
 
         var grid = new Grid();
         grid.Children.Add(left);

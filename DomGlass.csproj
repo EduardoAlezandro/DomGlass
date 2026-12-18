@@ -8,8 +8,8 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationManifest>app.manifest</ApplicationManifest>
-    <AssemblyName>Vitral</AssemblyName>
-    <RootNamespace>Vitral</RootNamespace>
+    <AssemblyName>DomGlass</AssemblyName>
+    <RootNamespace>DomGlass</RootNamespace>
     <Version>0.1.0</Version>
     <!-- WinForms' own DPI setting doesn't apply: this is a WPF app, DPI comes from app.manifest. -->
     <NoWarn>$(NoWarn);WFAC010</NoWarn>

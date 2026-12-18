@@ -8,7 +8,7 @@ using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Imaging;
 
-namespace Vitral;
+namespace DomGlass;
 
 /// One row in the launcher. Icon loads lazily, so only rows on screen pay for it.
 public sealed class Result
@@ -37,7 +37,7 @@ public sealed class Result
     public static Result Header(string title) => new() { Title = title, IsHeader = true };
 }
 
-/// Pinned apps = the Windows taskbar's own pins (.lnk) + the ones pinned in Vitral.
+/// Pinned apps = the Windows taskbar's own pins (.lnk) + the ones pinned in DomGlass.
 sealed record Pin(string Exe, string Launch, bool FromTaskbar);
 
 static class Pins

@@ -6,7 +6,7 @@ using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
 
-namespace Vitral;
+namespace DomGlass;
 
 /// Start replacement, Spotlight style: one glass panel with a search pill, grouped results and key hints.
 /// Created once and only hidden/shown, so opening is instant.

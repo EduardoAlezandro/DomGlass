@@ -6,7 +6,7 @@ using System.Windows.Shell;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 sealed class SettingsWindow : Window
 {
@@ -25,7 +25,7 @@ sealed class SettingsWindow : Window
 
     SettingsWindow()
     {
-        Title = "Vitral — configurações";
+        Title = "DomGlass — configurações";
         Width = 560;
         SizeToContent = SizeToContent.Height;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
@@ -51,7 +51,7 @@ sealed class SettingsWindow : Window
         close.Click += (_, _) => Close();
         WindowChrome.SetIsHitTestVisibleInChrome(close, true);
         var titleRow = new Grid { Height = 44, Margin = new Thickness(-10, 0, -14, 0) };
-        titleRow.Children.Add(new TextBlock { Text = "Vitral", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
+        titleRow.Children.Add(new TextBlock { Text = "DomGlass", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) });
         titleRow.Children.Add(close);
         p.Children.Add(titleRow);
 
@@ -74,7 +74,7 @@ sealed class SettingsWindow : Window
         p.Children.Add(Header("Geral"));
         var hide = Check("Esconder a barra de tarefas do Windows", cfg.HideTaskbar);
         var startup = Check("Iniciar com o Windows", Startup.Enabled);
-        var winKey = Check("Tecla Windows abre a busca do Vitral (Ctrl+Esc abre o Iniciar)", cfg.WinKeyOpensSearch);
+        var winKey = Check("Tecla Windows abre a busca do DomGlass (Ctrl+Esc abre o Iniciar)", cfg.WinKeyOpensSearch);
         p.Children.Add(hide);
         p.Children.Add(winKey);
         p.Children.Add(startup);
@@ -118,7 +118,7 @@ sealed class SettingsWindow : Window
         p.Children.Add(pinButtons);
 
         var actions = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 22, 0, 0) };
-        actions.Children.Add(Btn("Sair do Vitral", () => App.Current.Shutdown()));
+        actions.Children.Add(Btn("Sair do DomGlass", () => App.Current.Shutdown()));
         actions.Children.Add(Btn("Salvar", () =>
         {
             Startup.Set(startup.IsChecked == true);
@@ -172,12 +172,12 @@ static class Startup
 {
     const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
 
-    public static bool Enabled => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("Vitral") != null;
+    public static bool Enabled => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("DomGlass") != null;
 
     public static void Set(bool on)
     {
         using var key = Registry.CurrentUser.CreateSubKey(Run);
-        if (on) key.SetValue("Vitral", $"\"{Environment.ProcessPath}\"");
-        else key.DeleteValue("Vitral", false);
+        if (on) key.SetValue("DomGlass", $"\"{Environment.ProcessPath}\"");
+        else key.DeleteValue("DomGlass", false);
     }
 }

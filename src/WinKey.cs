@@ -1,8 +1,8 @@
 using System.Runtime.InteropServices;
 
-namespace Vitral;
+namespace DomGlass;
 
-/// Tapping the Windows key alone opens Vitral's search instead of Start.
+/// Tapping the Windows key alone opens DomGlass's search instead of Start.
 /// Win+anything (Win+E, Win+D...) still goes to Windows untouched.
 static class WinKey
 {
@@ -30,7 +30,7 @@ static class WinKey
         {
             SetWindowsHookEx(13, Proc, GetModuleHandle(null), 0); // WH_KEYBOARD_LL
             while (GetMessage(out _, IntPtr.Zero, 0, 0) > 0) { }
-        }) { IsBackground = true, Name = "Vitral.WinKey" }.Start();
+        }) { IsBackground = true, Name = "DomGlass.WinKey" }.Start();
     }
 
     static IntPtr Callback(int code, IntPtr w, IntPtr l)

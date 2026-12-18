@@ -4,7 +4,7 @@ using System.Windows.Threading;
 using Microsoft.Win32;
 using Forms = System.Windows.Forms;
 
-namespace Vitral;
+namespace DomGlass;
 
 sealed class App : Application
 {
@@ -12,12 +12,12 @@ sealed class App : Application
     static int Main(string[] args)
     {
         if (args.Contains("--selftest")) return SelfTest();
-        using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "Vitral.Exit");
+        using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Exit");
         if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
-        using var single = new Mutex(true, "Vitral.SingleInstance", out bool first);
+        using var single = new Mutex(true, "DomGlass.SingleInstance", out bool first);
         if (!first) return 0;
         var app = new App();
-        // `Vitral.exe --exit` closes the running instance cleanly (taskbar restored).
+        // `DomGlass.exe --exit` closes the running instance cleanly (taskbar restored).
         new Thread(() => { exitSignal.WaitOne(); app.Dispatcher.Invoke(app.Shutdown); }) { IsBackground = true }.Start();
         return app.Run();
     }
@@ -303,7 +303,7 @@ sealed class App : Application
         </ResourceDictionary>
         """;
 
-    /// `Vitral.exe --selftest`: checks the pure logic (dock grouping, monitor choice). Exit code 0 = ok.
+    /// `DomGlass.exe --selftest`: checks the pure logic (dock grouping, monitor choice). Exit code 0 = ok.
     static int SelfTest()
     {
         var g = Dock.Groups(new[] { @"C:\a.exe", @"C:\b.exe" }, new[] { @"c:\B.EXE", @"C:\c.exe", @"C:\c.exe", @"C:\d.exe" });
@@ -322,7 +322,7 @@ sealed class App : Application
     }
 }
 
-/// Hides the Windows taskbar(s) while Vitral runs and puts them back on exit.
+/// Hides the Windows taskbar(s) while DomGlass runs and puts them back on exit.
 static class Taskbar
 {
     static int? original;
