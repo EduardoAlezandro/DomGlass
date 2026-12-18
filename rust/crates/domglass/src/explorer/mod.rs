@@ -597,7 +597,7 @@ fn side_h(s: &Side) -> f32 {
     }
 }
 
-fn known(id: &windows::core::GUID) -> Option<String> {
+pub(crate) fn known(id: &windows::core::GUID) -> Option<String> {
     use windows::Win32::System::Com::CoTaskMemFree;
     use windows::Win32::UI::Shell::SHGetKnownFolderPath;
     unsafe {

@@ -109,6 +109,11 @@ pub fn first_instance() -> bool {
     }
 }
 
+/// Is a DomGlass (this build's single instance) running? The installer waits on it to close before replacing the exe.
+pub fn instance_running() -> bool {
+    unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from(ns(MUTEX))).is_ok() }
+}
+
 /// Is the C# DomGlass running? Two shells would fight over the Windows key and the taskbar, so the Rust one leaves those alone.
 pub fn csharp_running() -> bool {
     unsafe { OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &HSTRING::from("DomGlass.SingleInstance")).is_ok() } // SYNCHRONIZE

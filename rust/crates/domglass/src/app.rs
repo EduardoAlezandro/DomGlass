@@ -238,9 +238,10 @@ pub mod startup {
         std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
     }
 
-    /// The Run value for an exe: quoted, so a path with spaces starts.
+    /// The Run value for an exe: quoted, so a path with spaces starts, and hosting the tray (started by Windows, nothing else
+    /// would pass the flag, and the tray icons would stay with the hidden taskbar).
     pub fn run_value(exe: &str) -> String {
-        format!("\"{exe}\"")
+        format!("\"{exe}\" --tray-host")
     }
 
     fn has_run_key() -> bool {
@@ -303,7 +304,7 @@ pub mod startup {
              <Settings>\n    <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>\n    \
              <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>\n    \
              <ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority>\n  </Settings>\n  \
-             <Actions Context=\"Author\"><Exec><Command>{exe}</Command></Exec></Actions>\n</Task>\n"
+             <Actions Context=\"Author\"><Exec><Command>{exe}</Command><Arguments>--tray-host</Arguments></Exec></Actions>\n</Task>\n"
         )
     }
 
@@ -432,7 +433,7 @@ mod tests {
 
     #[test]
     fn the_run_value_is_quoted_and_the_task_is_escaped() {
-        assert_eq!(startup::run_value(r"C:\Program Files\DomGlass\domglass.exe"), r#""C:\Program Files\DomGlass\domglass.exe""#);
+        assert_eq!(startup::run_value(r"C:\Program Files\DomGlass\domglass.exe"), r#""C:\Program Files\DomGlass\domglass.exe" --tray-host"#);
         let x = startup::task_xml(r"PC\Ana & Co", r"C:\a<b>\domglass.exe");
         assert!(x.contains("PC\\Ana &amp; Co") && x.contains("a&lt;b&gt;") && x.contains("<Priority>4</Priority>") && x.contains("<LogonTrigger>"));
     }

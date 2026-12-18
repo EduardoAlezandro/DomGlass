@@ -11,6 +11,7 @@
 //!   --exit | --open search|launchpad|control|notifications|tray|previews|genie|menu|explorer|explorer-new | --startup on|off | --selftest | --restore-taskbar
 //!   --open-folder <path>   the folder in the file manager (the command folders open with when DomGlass is the default for them)
 //!   --default-explorer on|off   folders and Win+E open in DomGlass, or in the Windows Explorer again (per user, no admin)
+//!   --install | --uninstall   the installer's and the uninstaller's window (an exe named DomGlass-Setup.exe is the installer)
 //!   --tray-host       DomGlass hosts the tray icons itself (own Shell_TrayWnd; off: the C# DomGlass or explorer owns them)
 //! `DOMGLASS_CONFIG_DIR` points the settings and the file index at another folder (tests). Log: %TEMP%\domglass-rs.log
 
@@ -38,6 +39,7 @@ mod previews;
 mod search;
 mod settings;
 mod settings_win;
+mod setup;
 mod ui;
 mod winkey;
 mod media;
@@ -109,6 +111,18 @@ fn main() {
     }
     if let Some(v) = arg("--default-explorer") {
         std::process::exit(if explorer::set_default_explorer(v == "on") { 0 } else { 1 });
+    }
+    // the installer (an exe named ...setup..., or --install) and the uninstaller (what Installed apps runs): a window of their own,
+    // never the instance (holding its mutex would keep the installed DomGlass from starting)
+    let uninstalling = has("--uninstall");
+    let named_setup = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| setup::wants_setup(&n.to_string_lossy()))).unwrap_or(false);
+    if uninstalling || has("--install") || named_setup {
+        if let Ok(f) = std::fs::File::create(std::env::temp_dir().join("domglass-setup.log")) {
+            let _ = log::set_logger(Box::leak(Box::new(FileLog(std::sync::Mutex::new(f)))));
+            log::set_max_level(log::LevelFilter::Info);
+        }
+        let only = arg("--monitor").and_then(|s| logic::parse_point(&s));
+        std::process::exit(setup::run(if uninstalling { setup::Mode::Uninstall } else { setup::Mode::Install }, only));
     }
     // a folder opened anywhere in Windows (when folders open in DomGlass): to the running instance, or this one starts and shows it
     let open_folder = arg("--open-folder").map(|p| explorer::folder_arg(&p));

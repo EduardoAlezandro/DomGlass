@@ -129,7 +129,7 @@ impl Pins {
     }
 }
 
-fn shortcut_target(lnk: &std::path::Path) -> Option<String> {
+pub(crate) fn shortcut_target(lnk: &std::path::Path) -> Option<String> {
     unsafe {
         let link: IShellLinkW = CoCreateInstance(&ShellLink, None, CLSCTX_INPROC_SERVER).ok()?;
         link.cast::<IPersistFile>().ok()?.Load(&HSTRING::from(lnk.as_os_str()), STGM_READ).ok()?;
