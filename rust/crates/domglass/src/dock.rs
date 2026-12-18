@@ -1,45 +1,67 @@
 //! The dock of one monitor (C#: Dock). Bottom centre, floats over windows (reserves no space), hides below the edge and slides up
 //! when the pointer touches the bottom edge. Pinned apps, then open apps, one icon per exe; a dot under open apps, an accent pill
-//! under the focused one; a click launches, focuses, cycles or minimises. rf-glass behind, Direct2D in front (see bar.rs).
+//! under the focused one; click launches, focuses, cycles or minimises; right click opens the menu; drag reorders; the Launchpad
+//! tile ends the row; resting on an icon shows its windows (previews.rs). rf-glass behind, Direct2D in front (see bar.rs).
 
 use std::cell::RefCell;
 use std::collections::HashMap;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC,
-    D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext,
+    D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1,
+    ID2D1DeviceContext,
 };
 use windows::Win32::Graphics::DirectWrite::DWRITE_MEASURING_MODE_NATURAL;
-use windows::Win32::Graphics::Dwm::DwmGetColorizationColor;
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Gdi::{BI_RGB, BITMAPINFO, BITMAPINFOHEADER, DIB_RGB_COLORS, DeleteObject, GetDC, GetDIBits, HGDIOBJ, ReleaseDC};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingName, SIIGBF_BIGGERSIZEOK, SIIGBF_ICONONLY, ShellExecuteW};
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
 use crate::bar::Gfx;
 use crate::logic::{self, Click, DOCK_DIP, DOCK_GAP, DOCK_PAD, ICON, ITEM_W, Rect};
-use crate::winlist::{self, Pins};
+use crate::{launchpad, previews, settings, winlist};
 
 const CLASS: PCWSTR = w!("DomGlass.Dock");
 const HOVER_TIMER: usize = 1;
 const ANIM_TIMER: usize = 2;
 const SLIDE_MS: f32 = 230.0;
+/// The pointer rests this long on an icon before its windows show (C#: Previews).
+const REST_MS: u128 = 450;
+/// Movement (DIP) before a press becomes a drag.
+const DRAG_DIP: f32 = 8.0;
+
+/// A panel that must keep the dock up while it is open (search, Launchpad).
+pub static HELD: AtomicBool = AtomicBool::new(false);
+/// The context menu is open.
+static MENU: AtomicBool = AtomicBool::new(false);
 
 struct Item {
     exe: String,
     launch: String,
     wins: Vec<HWND>,
+    from_taskbar: bool,
+    pinned: bool,
+}
+
+/// An icon being dragged: where it came from, where it would land, and the pointer's x (DIP from the glass's left edge).
+#[derive(Clone, Copy)]
+struct Drag {
+    from: usize,
+    to: usize,
+    x: f32,
 }
 
 pub struct Dock {
     hwnd: HWND,
     monitor: Rect,
     scale: f32,
+    fixed: bool,
     gfx: Gfx,
     items: Vec<Item>,
     focused: Option<HWND>,
@@ -52,13 +74,18 @@ pub struct Dock {
     anim: Option<(Instant, i32, i32)>,
     last_near: Instant,
     accent: D2D1_COLOR_F,
+    /// slot and x (px) of the button press, until release
+    press: Option<(usize, i32)>,
+    drag: Option<Drag>,
+    /// slot the pointer rests on, and since when
+    rest: (Option<usize>, Instant),
+    /// a click dismissed the previews: none again until the pointer moves to another slot
+    quiet: bool,
 }
 
 thread_local! {
     pub static DOCKS: RefCell<Vec<Dock>> = const { RefCell::new(Vec::new()) };
-    static PINS: RefCell<Pins> = const { RefCell::new(Pins::new()) };
-    /// The session's order, shared by every dock (C#: Dock.Order).
-    // ponytail: not saved yet; the C# keeps it in settings.json (DockOrder). Port with Settings.
+    /// The order of the icons, shared by every dock (C#: Dock.Order); saved in `settings.dock_order`.
     static ORDER: RefCell<Vec<String>> = const { RefCell::new(Vec::new()) };
 }
 
@@ -78,13 +105,26 @@ pub fn register_class() -> Result<()> {
     Ok(())
 }
 
+/// The accent colour from `settings.json` (C#: Config.Accent), not the system's.
 fn accent() -> D2D1_COLOR_F {
-    let (mut c, mut opaque) = (0u32, windows::core::BOOL(0));
-    if unsafe { DwmGetColorizationColor(&mut c, &mut opaque) }.is_err() {
-        return D2D1_COLOR_F { r: 0.0, g: 0.47, b: 0.84, a: 1.0 };
-    }
-    let ch = |s: u32| ((c >> s) & 0xFF) as f32 / 255.0;
-    D2D1_COLOR_F { r: ch(16), g: ch(8), b: ch(0), a: 1.0 }
+    let (r, g, b) = settings::with(|s| s.accent_rgb());
+    D2D1_COLOR_F { r: r as f32 / 255.0, g: g as f32 / 255.0, b: b as f32 / 255.0, a: 1.0 }
+}
+
+/// `--open previews`: shows the windows of the first app that has some, and keeps them up for a few seconds.
+pub fn peek() {
+    DOCKS.with(|c| {
+        let Ok(mut v) = c.try_borrow_mut() else { return };
+        for d in v.iter_mut() {
+            if let Some(i) = d.items.iter().position(|it| !it.wins.is_empty()) {
+                if !d.shown {
+                    d.slide(true);
+                }
+                d.show_preview(i, true);
+                return;
+            }
+        }
+    });
 }
 
 impl Dock {
@@ -110,6 +150,7 @@ impl Dock {
             hwnd,
             monitor,
             scale,
+            fixed,
             gfx,
             items: Vec::new(),
             focused: None,
@@ -122,19 +163,21 @@ impl Dock {
             anim: None,
             last_near: Instant::now(),
             accent: accent(),
+            press: None,
+            drag: None,
+            rest: (None, Instant::now()),
+            quiet: false,
         };
         d.refresh();
         d.cur_y = d.shown_y();
         d.place();
         if !rf_glass::attach(hwnd.0 as isize, true) {
-            log::warn!("dock: rf-glass did not attach, the dock has no glass");
+            log::warn!("dock: rf-glass did not attach, dock has no glass");
         }
         unsafe {
             let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
-            // shows at start, then tucks away (C#); a fixed dock (tests) stays
-            if !fixed {
-                SetTimer(Some(hwnd), HOVER_TIMER, 80, None);
-            }
+            // the timer also drives the previews; a fixed dock (tests) only skips the hiding
+            SetTimer(Some(hwnd), HOVER_TIMER, 80, None);
         }
         rf_glass::shown(hwnd.0 as isize);
         d.draw_logged();
@@ -151,42 +194,57 @@ impl Dock {
         }
     }
 
-    /// The window list and the pins (C#: Dock.Refresh, every second): redraws only when something on the dock changed.
+    /// The window list and the pins (C#: Dock.Refresh, twice a second): redraws only when something on the dock changed.
     pub fn refresh(&mut self) {
         let wins = winlist::windows();
-        let pins: Vec<(String, String)> = PINS.with_borrow_mut(|p| p.get().iter().map(|p| (p.exe.clone(), p.launch.clone())).collect());
-        let pinned: Vec<String> = pins.iter().map(|p| p.0.clone()).collect();
+        let pins = winlist::all_pins();
+        let pinned: Vec<String> = pins.iter().map(|p| p.exe.clone()).collect();
         let running: Vec<String> = wins.iter().map(|w| w.exe.clone()).collect();
         let order = ORDER.with_borrow_mut(|o| {
+            if o.is_empty() {
+                *o = settings::with(|s| s.dock_order.clone());
+            }
+            let before = o.len();
             logic::remember(o, &pinned);
             logic::remember(o, &running);
+            if o.len() != before {
+                let saved = o.clone();
+                settings::update(|s| s.dock_order = saved);
+            }
             o.clone()
         });
         let groups = logic::groups(&pinned, &running, &order);
         let fg = unsafe { GetForegroundWindow() };
+        let accent = accent();
         let sig = format!(
-            "{}#{}#{:?}",
+            "{}#{}#{:?}#{:?}{:?}{:?}",
             groups.iter().map(|g| g.0.as_str()).collect::<Vec<_>>().join("|"),
             wins.iter().map(|w| format!("{:?}", w.hwnd.0)).collect::<Vec<_>>().join(","),
-            fg.0
+            fg.0,
+            accent.r,
+            accent.g,
+            accent.b
         );
         if sig == self.signature {
             return;
         }
         self.signature = sig;
+        self.accent = accent;
         self.items = groups
             .into_iter()
-            .map(|(exe, _)| Item {
-                launch: pins.iter().find(|p| p.0.eq_ignore_ascii_case(&exe)).map_or_else(|| exe.clone(), |p| p.1.clone()),
-                wins: wins.iter().filter(|w| w.exe.eq_ignore_ascii_case(&exe)).map(|w| w.hwnd).collect(),
-                exe,
+            .map(|(exe, _)| {
+                let pin = pins.iter().find(|p| p.exe.eq_ignore_ascii_case(&exe));
+                Item {
+                    launch: pin.map_or_else(|| exe.clone(), |p| p.launch.clone()),
+                    wins: wins.iter().filter(|w| w.exe.eq_ignore_ascii_case(&exe)).map(|w| w.hwnd).collect(),
+                    from_taskbar: pin.is_some_and(|p| p.from_taskbar),
+                    pinned: pin.is_some(),
+                    exe,
+                }
             })
             .collect();
         self.focused = Some(fg);
-        let size = (
-            (logic::dock_width(self.items.len()) * self.scale).ceil() as i32,
-            (DOCK_DIP * self.scale).round() as i32,
-        );
+        let size = ((logic::dock_width(self.items.len()) * self.scale).ceil() as i32, (DOCK_DIP * self.scale).round() as i32);
         if size != self.size {
             self.size = size;
             self.gfx.surface = None;
@@ -227,35 +285,58 @@ impl Dock {
             let white = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
             let accent = dc.CreateSolidColorBrush(&self.accent, None)?;
             let top = 6.0;
+            let icon_rect = |x: f32| D2D_RECT_F { left: x + 7.0, top: oy + top, right: x + 7.0 + ICON, bottom: oy + top + ICON };
             for (i, item) in self.items.iter().enumerate() {
-                let x = ox + DOCK_PAD + ITEM_W * i as f32;
                 if !self.icons.contains_key(&item.exe) {
                     let bmp = icon_bitmap(&dc, &item.exe, (ICON * self.scale).round() as u32, dpi);
                     self.icons.insert(item.exe.clone(), bmp);
                 }
-                if let Some(Some(b)) = self.icons.get(&item.exe) {
-                    let dest = D2D_RECT_F { left: x + 7.0, top: oy + top, right: x + 7.0 + ICON, bottom: oy + top + ICON };
-                    dc.DrawBitmap(b, Some(&dest), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                if self.drag.is_some_and(|d| d.from == i) {
+                    continue; // drawn under the pointer below
                 }
-                // open: a small dot; focused: a wider accent pill (C#: Dock.Item)
+                let x = ox + DOCK_PAD + ITEM_W * i as f32;
+                if let Some(Some(b)) = self.icons.get(&item.exe) {
+                    dc.DrawBitmap(b, Some(&icon_rect(x)), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+                // open: small dot; focused: wider accent pill (C#: Dock.Item)
                 if !item.wins.is_empty() {
                     let active = self.focused.is_some_and(|f| item.wins.contains(&f));
                     let pw = if active { 14.0 } else { 4.0 };
                     let cx = x + ITEM_W / 2.0;
                     let y = oy + top + ICON + 4.0;
-                    let r = D2D1_ROUNDED_RECT { rect: D2D_RECT_F { left: cx - pw / 2.0, top: y, right: cx + pw / 2.0, bottom: y + 4.0 }, radiusX: 2.0, radiusY: 2.0 };
+                    let r = D2D1_ROUNDED_RECT {
+                        rect: D2D_RECT_F { left: cx - pw / 2.0, top: y, right: cx + pw / 2.0, bottom: y + 4.0 },
+                        radiusX: 2.0,
+                        radiusY: 2.0,
+                    };
                     white.SetOpacity(0.6);
-                    if active { dc.FillRoundedRectangle(&r, &accent) } else { dc.FillRoundedRectangle(&r, &white) }
+                    if active {
+                        dc.FillRoundedRectangle(&r, &accent)
+                    } else {
+                        dc.FillRoundedRectangle(&r, &white)
+                    }
                 }
             }
-            // separator, then the Launchpad
+            // the dragged icon follows the pointer; a bar marks where it would land
+            if let Some(d) = self.drag {
+                if let Some(Some(b)) = self.items.get(d.from).and_then(|it| self.icons.get(&it.exe)) {
+                    let x = ox + d.x - ITEM_W / 2.0;
+                    dc.DrawBitmap(b, Some(&icon_rect(x)), 0.85, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                }
+                let edge = ox + DOCK_PAD + ITEM_W * if d.to > d.from { d.to + 1 } else { d.to } as f32;
+                dc.FillRectangle(&D2D_RECT_F { left: edge - 1.0, top: oy + top, right: edge + 1.0, bottom: oy + top + ICON }, &accent);
+            }
+            // separator, then the Launchpad tile: accent square with 3x3 dots
             let sx = ox + DOCK_PAD + ITEM_W * self.items.len() as f32 + 6.0;
             white.SetOpacity(0.25);
             dc.FillRectangle(&D2D_RECT_F { left: sx, top: oy + 14.0, right: sx + 1.0, bottom: oy + 50.0 }, &white);
-            white.SetOpacity(1.0);
-            let lx = sx + 7.0;
+            let tile = icon_rect(sx + 7.0);
+            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tile, radiusX: 8.0, radiusY: 8.0 }, &accent);
+            // ponytail: the C# tile is an accent gradient with 3x3 drawn dots; flat with the GridView glyph here
+            white.SetOpacity(0.95);
             let glyph: Vec<u16> = "\u{F0E2}".encode_utf16().collect(); // Segoe Fluent Icons: GridView
-            dc.DrawText(&glyph, &self.gfx.icon_big, &D2D_RECT_F { left: lx, top: oy + top, right: lx + ITEM_W, bottom: oy + top + ICON }, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
+            let cell = D2D_RECT_F { left: sx + 7.0, top: oy + top, right: sx + 7.0 + ITEM_W, bottom: oy + top + ICON };
+            dc.DrawText(&glyph, &self.gfx.icon_big, &cell, &white, D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL);
             surface.EndDraw()?;
             self.gfx.dcomp.Commit()?;
         }
@@ -263,8 +344,12 @@ impl Dock {
     }
 
     fn on_click(&mut self, x_px: i32) {
+        previews::dismiss();
         let x = x_px as f32 / self.scale;
-        match logic::slot_at(x, self.items.len()) {
+        let slot = logic::slot_at(x, self.items.len());
+        self.rest = (slot, Instant::now());
+        self.quiet = true;
+        match slot {
             Some(i) if i < self.items.len() => {
                 let item = &self.items[i];
                 let fg = unsafe { GetForegroundWindow() };
@@ -287,14 +372,84 @@ impl Dock {
                     }
                 }
             }
-            // ponytail: the Launchpad is not ported yet
-            Some(_) => log::info!("dock: Launchpad (not ported yet)"),
+            Some(_) => launchpad::toggle(),
             None => {}
         }
-        self.signature.clear(); // the focus changed: redraw at the next refresh
+        self.signature.clear(); // focus changed: redraw at next refresh
     }
 
-    /// Every 80 ms (C#: Dock.Hover): the bottom edge or the dock under the pointer keeps it up; 700 ms away tucks it.
+    fn down(&mut self, x_px: i32) {
+        let n = self.items.len();
+        if let Some(i) = logic::slot_at(x_px as f32 / self.scale, n).filter(|&i| i < n) {
+            self.press = Some((i, x_px));
+            unsafe {
+                SetCapture(self.hwnd);
+            }
+        }
+    }
+
+    fn moved(&mut self, x_px: i32) {
+        let Some((from, x0)) = self.press else { return };
+        if self.drag.is_none() && ((x_px - x0).abs() as f32) < DRAG_DIP * self.scale {
+            return;
+        }
+        previews::dismiss();
+        let x = x_px as f32 / self.scale;
+        self.drag = Some(Drag { from, to: logic::drop_slot(x, self.items.len()), x });
+        self.draw_logged();
+    }
+
+    fn up(&mut self, x_px: i32) {
+        unsafe {
+            let _ = ReleaseCapture();
+        }
+        self.press = None;
+        match self.drag.take() {
+            Some(d) => self.reorder(d.from, d.to),
+            None => self.on_click(x_px),
+        }
+    }
+
+    /// Moves an icon and saves the order (C#: Dock drag; `settings.dock_order`). The other docks follow at their next refresh.
+    fn reorder(&mut self, from: usize, to: usize) {
+        if from != to {
+            let shown: Vec<String> = self.items.iter().map(|i| i.exe.clone()).collect();
+            let mut order = logic::reorder(&shown, from, to);
+            ORDER.with_borrow_mut(|o| {
+                // apps that are not on the dock now keep their slot, after the visible ones
+                let rest: Vec<String> = o.iter().filter(|e| !order.iter().any(|m| m.eq_ignore_ascii_case(e))).cloned().collect();
+                order.extend(rest);
+                *o = order.clone();
+            });
+            let saved = ORDER.with_borrow(|o| o.clone());
+            settings::update(|s| s.dock_order = saved);
+        }
+        self.signature.clear();
+        self.refresh();
+    }
+
+    /// What the menu is about: the icon at `x_px`, or nothing (the empty space and the separator).
+    fn target_at(&self, x_px: i32) -> Target {
+        let n = self.items.len();
+        match logic::slot_at(x_px as f32 / self.scale, n).filter(|&i| i < n) {
+            Some(i) => {
+                let it = &self.items[i];
+                Target::App { exe: it.exe.clone(), launch: it.launch.clone(), wins: it.wins.clone(), from_taskbar: it.from_taskbar, pinned: it.pinned }
+            }
+            None => Target::Empty,
+        }
+    }
+
+    fn show_preview(&self, i: usize, sticky: bool) {
+        let Some(it) = self.items.get(i) else { return };
+        let s = self.scale;
+        let l = self.x + ((DOCK_PAD + ITEM_W * i as f32) * s) as i32;
+        let top = self.shown_y();
+        previews::show_for(&it.wins, &it.exe, (l, top, l + (ITEM_W * s) as i32, top + self.size.1), top, s, sticky);
+    }
+
+    /// Every 80 ms (C#: Dock.Hover): bottom edge or dock under pointer keeps it up; 700 ms away tucks it; resting on an icon
+    /// shows its windows.
     fn hover(&mut self) {
         let mut p = POINT::default();
         unsafe {
@@ -305,13 +460,28 @@ impl Dock {
         let at_edge = on && p.y >= m.b - 2;
         let pad = (24.0 * self.scale) as i32;
         let over = on && self.shown && p.x >= self.x - pad && p.x <= self.x + self.size.0 + pad && p.y >= self.shown_y() - pad;
-        if at_edge || over {
+        let busy = HELD.load(Ordering::Relaxed) || MENU.load(Ordering::Relaxed) || self.press.is_some() || previews::is_open();
+        if at_edge || over || busy {
             self.last_near = Instant::now();
         }
-        if !self.shown && at_edge {
-            self.slide(true);
-        } else if self.shown && self.last_near.elapsed().as_millis() > 700 {
-            self.slide(false);
+        if !self.fixed {
+            if !self.shown && at_edge {
+                self.slide(true);
+            } else if self.shown && self.last_near.elapsed().as_millis() > 700 {
+                self.slide(false);
+            }
+        }
+        // resting on an icon with windows
+        let inside = self.shown && self.anim.is_none() && p.x >= self.x && p.x < self.x + self.size.0 && p.y >= self.cur_y && p.y < self.cur_y + self.size.1;
+        let slot = if inside && self.press.is_none() { logic::slot_at((p.x - self.x) as f32 / self.scale, self.items.len()) } else { None };
+        if slot != self.rest.0 {
+            self.rest = (slot, Instant::now());
+            self.quiet = false;
+        } else if let Some(i) = slot.filter(|&i| i < self.items.len() && !self.items[i].wins.is_empty())
+            && !self.quiet
+            && self.rest.1.elapsed().as_millis() >= REST_MS
+        {
+            self.show_preview(i, false);
         }
     }
 
@@ -324,7 +494,7 @@ impl Dock {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
                 rf_glass::shown(self.hwnd.0 as isize);
             }
-            // ponytail: a 16 ms timer, not the display's vsync as the C# (CompositionTarget.Rendering); time-based, so the speed is right
+            // ponytail: 16 ms timer, not the display's vsync as C# (CompositionTarget.Rendering); time-based, so the speed is right
             SetTimer(Some(self.hwnd), ANIM_TIMER, 16, None);
         }
     }
@@ -352,6 +522,97 @@ impl Dock {
         }
     }
 }
+
+// ---------------------------------------------------------------- context menu (C#: Dock.OnContextMenu)
+
+enum Target {
+    App { exe: String, launch: String, wins: Vec<HWND>, from_taskbar: bool, pinned: bool },
+    Empty,
+}
+
+const ID_PIN: usize = 1;
+const ID_NEW: usize = 2;
+const ID_CLOSE: usize = 3;
+const ID_TASKMGR: usize = 10;
+const ID_SEARCH: usize = 11;
+const ID_LAUNCHPAD: usize = 12;
+const ID_WINSET: usize = 13;
+const ID_OWN: usize = 14;
+const ID_QUIT: usize = 15;
+
+/// Shows the menu at the pointer and runs the choice. Called with no borrow of `DOCKS` held: the menu loop pumps messages.
+// ponytail: the Win32 menu, not the glass one of the C#; draw it with ui::Win when it must match.
+fn context_menu(hwnd: HWND, target: Target) {
+    unsafe {
+        let Ok(menu) = CreatePopupMenu() else { return };
+        let add = |id: usize, text: &str, flags: MENU_ITEM_FLAGS| {
+            let _ = AppendMenuW(menu, MF_STRING | flags, id, &HSTRING::from(text));
+        };
+        match &target {
+            Target::App { exe, launch, wins, from_taskbar, pinned } => {
+                if *from_taskbar {
+                    add(ID_PIN, "Fixado na barra do Windows", MF_GRAYED);
+                } else if *pinned {
+                    add(ID_PIN, "Desafixar do dock", MF_ENABLED);
+                } else {
+                    add(ID_PIN, "Fixar no dock", MF_ENABLED);
+                }
+                let can_launch = std::path::Path::new(launch).exists() || std::path::Path::new(exe).exists();
+                add(ID_NEW, "Nova janela", if can_launch { MF_ENABLED } else { MF_GRAYED });
+                match wins.len() {
+                    0 => {}
+                    1 => add(ID_CLOSE, "Fechar janela", MF_ENABLED),
+                    _ => add(ID_CLOSE, "Fechar todas as janelas", MF_ENABLED),
+                }
+            }
+            Target::Empty => {
+                add(ID_TASKMGR, "Gerenciador de Tarefas", MF_ENABLED);
+                add(ID_SEARCH, "Pesquisar", MF_ENABLED);
+                add(ID_LAUNCHPAD, "Launchpad", MF_ENABLED);
+                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
+                add(ID_WINSET, "Configurações do Windows", MF_ENABLED);
+                add(ID_OWN, "Configurações do DomGlass", MF_ENABLED);
+                add(ID_QUIT, "Sair do DomGlass", MF_ENABLED);
+            }
+        }
+        let mut pt = POINT::default();
+        let _ = GetCursorPos(&mut pt);
+        let _ = SetForegroundWindow(hwnd); // a menu closes on a click outside only when its owner is in front
+        MENU.store(true, Ordering::Relaxed);
+        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, Some(0), hwnd, None);
+        MENU.store(false, Ordering::Relaxed);
+        let _ = DestroyMenu(menu);
+        let run = |file: &str| {
+            ShellExecuteW(None, w!("open"), &HSTRING::from(file), None, None, SW_SHOWNORMAL);
+        };
+        match (cmd.0 as usize, target) {
+            (ID_PIN, Target::App { exe, .. }) => {
+                settings::update(|s| match s.pinned.iter().position(|p| p.eq_ignore_ascii_case(&exe)) {
+                    Some(i) => {
+                        s.pinned.remove(i);
+                    }
+                    None => s.pinned.push(exe.clone()),
+                });
+                with_dock(hwnd, |d| d.signature.clear());
+            }
+            (ID_NEW, Target::App { launch, .. }) => run(&launch),
+            (ID_CLOSE, Target::App { wins, .. }) => {
+                for h in wins {
+                    let _ = PostMessageW(Some(h), WM_CLOSE, WPARAM(0), LPARAM(0));
+                }
+            }
+            (ID_TASKMGR, _) => run("taskmgr.exe"),
+            (ID_SEARCH, _) => crate::launcher::toggle(),
+            (ID_LAUNCHPAD, _) => launchpad::toggle(),
+            (ID_WINSET, _) => run("ms-settings:"),
+            (ID_OWN, _) => crate::settings_win::open(),
+            (ID_QUIT, _) => PostQuitMessage(0),
+            _ => {}
+        }
+    }
+}
+
+// ---------------------------------------------------------------- icons
 
 /// The app's icon at `px` px as a Direct2D bitmap (C#: Icons.For), through the shell's image factory: the same icon Explorer shows.
 fn icon_bitmap(dc: &ID2D1DeviceContext, exe: &str, px: u32, dpi: f32) -> Option<ID2D1Bitmap1> {
@@ -391,7 +652,7 @@ fn icon_bitmap(dc: &ID2D1DeviceContext, exe: &str, px: u32, dpi: f32) -> Option<
 }
 
 /// The shell gives some icons straight alpha and some premultiplied: a colour above its alpha can only be straight.
-fn premultiply_if_straight(bgra: &mut [u8]) {
+pub(crate) fn premultiply_if_straight(bgra: &mut [u8]) {
     let straight = bgra.chunks_exact(4).any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);
     if straight {
         for p in bgra.chunks_exact_mut(4) {
@@ -403,19 +664,42 @@ fn premultiply_if_straight(bgra: &mut [u8]) {
     }
 }
 
+// ---------------------------------------------------------------- window procedure
+
+/// Runs `f` on the dock of `hwnd`. A nested message (a menu or `ShowWindow` pumping messages while a dock is borrowed) finds the
+/// list busy and is skipped, not a panic.
+fn query<R>(hwnd: HWND, f: impl FnOnce(&mut Dock) -> R) -> Option<R> {
+    DOCKS.with(|c| {
+        let mut v = c.try_borrow_mut().ok()?;
+        v.iter_mut().find(|d| d.hwnd == hwnd).map(f)
+    })
+}
+
 fn with_dock(hwnd: HWND, f: impl FnOnce(&mut Dock)) {
-    DOCKS.with_borrow_mut(|v| {
-        if let Some(d) = v.iter_mut().find(|d| d.hwnd == hwnd) {
-            f(d)
-        }
-    });
+    query(hwnd, f);
+}
+
+fn lo(lp: LPARAM) -> i32 {
+    (lp.0 & 0xFFFF) as i16 as i32
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wp.0 == HOVER_TIMER => with_dock(hwnd, Dock::hover),
         WM_TIMER if wp.0 == ANIM_TIMER => with_dock(hwnd, Dock::step),
-        WM_LBUTTONUP => with_dock(hwnd, |d| d.on_click((lp.0 & 0xFFFF) as i16 as i32)),
+        WM_LBUTTONDOWN => with_dock(hwnd, |d| d.down(lo(lp))),
+        WM_MOUSEMOVE => with_dock(hwnd, |d| d.moved(lo(lp))),
+        WM_LBUTTONUP => with_dock(hwnd, |d| d.up(lo(lp))),
+        WM_CAPTURECHANGED => with_dock(hwnd, |d| {
+            if d.drag.take().is_some() || d.press.take().is_some() {
+                d.draw_logged();
+            }
+        }),
+        WM_RBUTTONUP => {
+            if let Some(t) = query(hwnd, |d| d.target_at(lo(lp))) {
+                context_menu(hwnd, t);
+            }
+        }
         WM_MOUSEACTIVATE => return LRESULT(MA_NOACTIVATE as isize),
         _ => return unsafe { DefWindowProcW(hwnd, msg, wp, lp) },
     }

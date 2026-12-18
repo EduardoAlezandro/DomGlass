@@ -67,9 +67,29 @@ pub fn exe_of(h: HWND) -> String {
 }
 
 /// A pinned app: its exe and what a click launches (the .lnk, keeping its arguments).
+#[derive(Clone)]
 pub struct Pin {
     pub exe: String,
     pub launch: String,
+    /// Comes from the Windows taskbar: cannot be unpinned here.
+    pub from_taskbar: bool,
+}
+
+thread_local! {
+    static TASKBAR: std::cell::RefCell<Pins> = const { std::cell::RefCell::new(Pins::new()) };
+}
+
+/// The Windows taskbar's pins, then the ones in `settings.json` that the taskbar does not have (C#: Pins.All).
+pub fn all_pins() -> Vec<Pin> {
+    let mut v = TASKBAR.with_borrow_mut(|p| p.get().to_vec());
+    crate::settings::with(|s| {
+        for e in &s.pinned {
+            if !v.iter().any(|p| p.exe.eq_ignore_ascii_case(e)) {
+                v.push(Pin { exe: e.clone(), launch: e.clone(), from_taskbar: false });
+            }
+        }
+    });
+    v
 }
 
 fn taskbar_dir() -> Option<PathBuf> {
@@ -102,7 +122,7 @@ impl Pins {
             .into_iter()
             .filter_map(|l| {
                 let exe = shortcut_target(&l)?;
-                Some(Pin { exe, launch: l.to_string_lossy().into_owned() })
+                Some(Pin { exe, launch: l.to_string_lossy().into_owned(), from_taskbar: true })
             })
             .collect();
         &self.list

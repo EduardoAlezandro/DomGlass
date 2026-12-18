@@ -30,11 +30,6 @@ pub fn parse_point(s: &str) -> Option<(i32, i32)> {
     Some((x.trim().parse().ok()?, y.trim().parse().ok()?))
 }
 
-/// The monitors that get a bar: all of them, or only the one holding `only`.
-pub fn chosen(monitors: &[Rect], only: Option<(i32, i32)>) -> Vec<usize> {
-    (0..monitors.len()).filter(|&i| only.is_none_or(|(x, y)| monitors[i].contains(x, y))).collect()
-}
-
 const DAYS: [&str; 7] = ["dom", "seg", "ter", "qua", "qui", "sex", "sáb"];
 const MONTHS: [&str; 12] = ["jan", "fev", "mar", "abr", "mai", "jun", "jul", "ago", "set", "out", "nov", "dez"];
 
@@ -63,16 +58,6 @@ mod tests {
         assert_eq!(parse_point(" 3 , 4 "), Some((3, 4)));
         assert_eq!(parse_point("1000"), None);
         assert_eq!(parse_point("a,1"), None);
-    }
-
-    #[test]
-    fn only_the_monitor_with_the_point() {
-        let mons = [Rect { l: 0, t: 0, r: 3440, b: 1440 }, Rect { l: 836, t: -1080, r: 2756, b: 0 }];
-        assert_eq!(chosen(&mons, None), vec![0, 1]);
-        assert_eq!(chosen(&mons, Some((1000, -500))), vec![1]);
-        // the right/bottom edges belong to the next monitor
-        assert_eq!(chosen(&mons, Some((1000, 0))), vec![0]);
-        assert_eq!(chosen(&mons, Some((-5000, 0))), Vec::<usize>::new());
     }
 
     #[test]
@@ -161,6 +146,21 @@ pub fn slot_at(x: f32, apps: usize) -> Option<usize> {
     (0.0..ITEM_W).contains(&lp).then_some(apps)
 }
 
+/// Where a dragged icon lands: the slot under `x` (DIP from the glass's left edge), clamped to the apps.
+pub fn drop_slot(x: f32, apps: usize) -> usize {
+    (((x - DOCK_PAD) / ITEM_W).floor().max(0.0) as usize).min(apps.saturating_sub(1))
+}
+
+/// `list` with the entry at `from` moved to index `to` (C#: Dock drag reorder).
+pub fn reorder(list: &[String], from: usize, to: usize) -> Vec<String> {
+    let mut v = list.to_vec();
+    if from < v.len() {
+        let it = v.remove(from);
+        v.insert(to.min(v.len()), it);
+    }
+    v
+}
+
 /// Ease-out cubic of the slide (C#: Dock.Step), `p` in 0..=1.
 pub fn ease_out(p: f32) -> f32 {
     1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
@@ -213,6 +213,22 @@ mod dock_tests {
         assert_eq!(slot_at(7.0 + 96.0 + 5.0, 2), None); // the separator
         assert_eq!(slot_at(7.0 + 96.0 + 13.0 + 1.0, 2), Some(2));
         assert_eq!(slot_at(7.0 + 96.0 + 13.0 + 48.0, 2), None);
+    }
+
+    #[test]
+    fn drop_slot_clamps_to_the_apps() {
+        assert_eq!(drop_slot(0.0, 3), 0);
+        assert_eq!(drop_slot(7.0 + 48.0 * 1.5, 3), 1);
+        assert_eq!(drop_slot(900.0, 3), 2);
+        assert_eq!(drop_slot(10.0, 0), 0);
+    }
+
+    #[test]
+    fn reorder_moves_one_entry() {
+        assert_eq!(reorder(&s(&["a", "b", "c"]), 0, 2), s(&["b", "c", "a"]));
+        assert_eq!(reorder(&s(&["a", "b", "c"]), 2, 0), s(&["c", "a", "b"]));
+        assert_eq!(reorder(&s(&["a", "b"]), 5, 0), s(&["a", "b"]));
+        assert_eq!(reorder(&s(&["a", "b"]), 0, 9), s(&["b", "a"]));
     }
 
     #[test]
