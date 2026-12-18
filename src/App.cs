@@ -1,0 +1,149 @@
+using System.Windows;
+using System.Windows.Markup;
+using System.Windows.Threading;
+using Microsoft.Win32;
+using Forms = System.Windows.Forms;
+
+namespace Vitral;
+
+sealed class App : Application
+{
+    [STAThread]
+    static int Main(string[] args)
+    {
+        if (args.Contains("--selftest")) return SelfTest();
+        using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "Vitral.Exit");
+        if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
+        using var single = new Mutex(true, "Vitral.SingleInstance", out bool first);
+        if (!first) return 0;
+        var app = new App();
+        // `Vitral.exe --exit` closes the running instance cleanly (taskbar restored).
+        new Thread(() => { exitSignal.WaitOne(); app.Dispatcher.Invoke(app.Shutdown); }) { IsBackground = true }.Start();
+        return app.Run();
+    }
+
+    public static Settings Config { get; private set; } = Settings.Load();
+    public static new App Current => (App)Application.Current;
+
+    readonly List<Window> shells = new();
+    readonly DispatcherTimer rehide = new() { Interval = TimeSpan.FromSeconds(2) };
+
+    protected override void OnStartup(StartupEventArgs e)
+    {
+        ShutdownMode = ShutdownMode.OnExplicitShutdown;
+        Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Theme));
+        // Never leave the user without a taskbar, even on a crash.
+        AppDomain.CurrentDomain.UnhandledException += (_, _) => Taskbar.Restore();
+        AppDomain.CurrentDomain.ProcessExit += (_, _) => Taskbar.Restore();
+        // ponytail: explorer re-shows its taskbar on some events (Win key, explorer restart); re-hiding on a 2s timer covers it.
+        rehide.Tick += (_, _) => Taskbar.Hide();
+        SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Rebuild));
+        Rebuild();
+    }
+
+    public void Rebuild()
+    {
+        foreach (var w in shells) w.Close();
+        shells.Clear();
+        var screens = Forms.Screen.AllScreens;
+        bool anyBar = screens.Any(s => Settings.Shows(Config.BarMonitors, s));
+        foreach (var s in screens)
+        {
+            if (Settings.Shows(Config.BarMonitors, s) || (!anyBar && s.Primary)) shells.Add(new TopBar(s));
+            if (Settings.Shows(Config.DockMonitors, s)) shells.Add(new Dock(s));
+        }
+        foreach (var w in shells) w.Show();
+
+        if (Config.HideTaskbar) { Taskbar.Hide(); rehide.Start(); }
+        else { rehide.Stop(); Taskbar.Restore(); }
+    }
+
+    public void Save(Settings s)
+    {
+        Config = s;
+        s.Save();
+        Rebuild();
+    }
+
+    protected override void OnExit(ExitEventArgs e)
+    {
+        foreach (var w in shells) w.Close();
+        Taskbar.Restore();
+    }
+
+    const string Theme = """
+        <ResourceDictionary xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                            xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+          <Style x:Key="Glass" TargetType="Button">
+            <Setter Property="Foreground" Value="White"/>
+            <Setter Property="Background" Value="Transparent"/>
+            <Setter Property="FontFamily" Value="Segoe Fluent Icons, Segoe MDL2 Assets, Segoe UI"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Padding" Value="9,5"/>
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                  <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
+                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Border>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#26FFFFFF"/></Trigger>
+                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#40FFFFFF"/></Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+        </ResourceDictionary>
+        """;
+
+    /// `Vitral.exe --selftest`: checks the pure logic (dock grouping, monitor choice). Exit code 0 = ok.
+    static int SelfTest()
+    {
+        var g = Dock.Groups(new[] { @"C:\a.exe", @"C:\b.exe" }, new[] { @"c:\B.EXE", @"C:\c.exe", @"C:\c.exe", @"C:\d.exe" });
+        bool ok = g.Select(x => x.Exe).SequenceEqual(new[] { @"C:\a.exe", @"C:\b.exe", @"C:\c.exe", @"C:\d.exe" })
+               && g.Select(x => x.Pinned).SequenceEqual(new[] { true, true, false, false })
+               && Settings.Shows(null, "k", primary: true) && !Settings.Shows(null, "k", primary: false)
+               && Settings.Shows(new() { "k" }, "k", primary: false) && !Settings.Shows(new(), "k", primary: true);
+        return ok ? 0 : 1;
+    }
+}
+
+/// Hides the Windows taskbar(s) while Vitral runs and puts them back on exit.
+static class Taskbar
+{
+    static int? original;
+
+    static IEnumerable<IntPtr> All()
+    {
+        var main = Native.FindWindow("Shell_TrayWnd", null);
+        if (main != IntPtr.Zero) yield return main;
+        var s = IntPtr.Zero;
+        while ((s = Native.FindWindowEx(IntPtr.Zero, s, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero) yield return s;
+    }
+
+    public static void Hide()
+    {
+        if (original is null)
+        {
+            // Autohide first so the hidden taskbar stops reserving screen space.
+            var abd = Native.NewAbd(Native.FindWindow("Shell_TrayWnd", null));
+            original = (int)Native.SHAppBarMessage(Native.ABM_GETSTATE, ref abd);
+            abd.lParam = Native.ABS_AUTOHIDE;
+            Native.SHAppBarMessage(Native.ABM_SETSTATE, ref abd);
+        }
+        foreach (var h in All()) if (Native.IsWindowVisible(h)) Native.ShowWindow(h, Native.SW_HIDE);
+    }
+
+    public static void Restore()
+    {
+        if (original is not int state) return;
+        var abd = Native.NewAbd(Native.FindWindow("Shell_TrayWnd", null));
+        abd.lParam = state;
+        Native.SHAppBarMessage(Native.ABM_SETSTATE, ref abd);
+        original = null;
+        foreach (var h in All()) Native.ShowWindow(h, Native.SW_SHOW);
+    }
+}
