@@ -3,12 +3,15 @@
 //! `domglass [--monitor x,y] [--seconds n]`
 //!   --monitor x,y  only the monitor holding that point gets a bar (tests: the secondary monitor)
 //!   --seconds n    closes cleanly after n seconds (tests)
+//!   --dock-shown   the dock does not hide itself (tests: a screenshot without moving the pointer)
 //! Log: %TEMP%\domglass-rs.log
 
 #![windows_subsystem = "windows"]
 
 mod bar;
+mod dock;
 mod logic;
+mod winlist;
 
 use std::io::Write;
 use std::time::Instant;
@@ -68,13 +71,14 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     let arg = |name: &str| args.iter().position(|a| a == name).and_then(|i| args.get(i + 1)).cloned();
     let only = arg("--monitor").and_then(|s| logic::parse_point(&s));
+    let dock_shown = args.iter().any(|a| a == "--dock-shown");
     let seconds: Option<u64> = arg("--seconds").and_then(|s| s.parse().ok());
 
     unsafe {
         let _ = SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
         let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
     }
-    if let Err(e) = bar::register_class() {
+    if let Err(e) = bar::register_class().and_then(|_| dock::register_class()) {
         log::error!("register class: {e}");
         return;
     }
@@ -86,8 +90,12 @@ fn main() {
             Ok(b) => bar::BARS.with_borrow_mut(|v| v.push(b)),
             Err(e) => log::error!("bar on {r:?}: {e}"),
         }
+        match dock::Dock::open(r, s, dock_shown) {
+            Ok(d) => dock::DOCKS.with_borrow_mut(|v| v.push(d)),
+            Err(e) => log::error!("dock on {r:?}: {e}"),
+        }
     }
-    log::info!("bars on screen {} ms after main", started.elapsed().as_millis());
+    log::info!("bars and docks on screen {} ms after main", started.elapsed().as_millis());
 
     unsafe {
         SetTimer(None, 0, 500, None);
@@ -95,6 +103,7 @@ fn main() {
         while GetMessageW(&mut msg, None, 0, 0).as_bool() {
             if msg.message == WM_TIMER && msg.hwnd.is_invalid() {
                 bar::BARS.with_borrow_mut(|v| v.iter_mut().for_each(bar::Bar::tick));
+                dock::DOCKS.with_borrow_mut(|v| v.iter_mut().for_each(dock::Dock::refresh));
                 if seconds.is_some_and(|s| started.elapsed().as_secs() >= s) {
                     break;
                 }
@@ -104,6 +113,7 @@ fn main() {
             DispatchMessageW(&msg);
         }
     }
+    dock::close_all();
     bar::close_all();
     log::info!("closed cleanly");
 }

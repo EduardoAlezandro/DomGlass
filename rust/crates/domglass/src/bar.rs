@@ -17,7 +17,7 @@ use windows::Win32::Graphics::DirectComposition::{
 };
 use windows::Win32::Graphics::DirectWrite::{
     DWRITE_FACTORY_TYPE_SHARED, DWRITE_FONT_STRETCH_NORMAL, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_WEIGHT_NORMAL,
-    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
+    DWRITE_FONT_WEIGHT_SEMI_BOLD, DWRITE_MEASURING_MODE_NATURAL, DWRITE_PARAGRAPH_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_CENTER, DWRITE_TEXT_ALIGNMENT_LEADING,
     DWRITE_TEXT_ALIGNMENT_TRAILING, DWRITE_TRIMMING, DWRITE_TRIMMING_GRANULARITY_CHARACTER, DWRITE_WORD_WRAPPING_NO_WRAP,
     DWriteCreateFactory, IDWriteFactory, IDWriteTextFormat,
 };
@@ -45,14 +45,15 @@ pub struct Bar {
     shown: (String, String),
 }
 
-struct Gfx {
-    dcomp: IDCompositionDesktopDevice,
+pub(crate) struct Gfx {
+    pub(crate) dcomp: IDCompositionDesktopDevice,
     _target: IDCompositionTarget,
-    visual: IDCompositionVisual2,
-    surface: Option<IDCompositionSurface>,
-    text: IDWriteTextFormat,
+    pub(crate) visual: IDCompositionVisual2,
+    pub(crate) surface: Option<IDCompositionSurface>,
+    pub(crate) text: IDWriteTextFormat,
     title: IDWriteTextFormat,
-    icon: IDWriteTextFormat,
+    pub(crate) icon: IDWriteTextFormat,
+    pub(crate) icon_big: IDWriteTextFormat,
 }
 
 thread_local! {
@@ -197,7 +198,7 @@ impl Bar {
 }
 
 impl Gfx {
-    fn new(hwnd: HWND) -> Result<Gfx> {
+    pub(crate) fn new(hwnd: HWND) -> Result<Gfx> {
         unsafe {
             let mut d3d: Option<ID3D11Device> = None;
             D3D11CreateDevice(None, D3D_DRIVER_TYPE_HARDWARE, Default::default(), D3D11_CREATE_DEVICE_BGRA_SUPPORT, None, D3D11_SDK_VERSION, Some(&mut d3d), None, None)?;
@@ -226,6 +227,7 @@ impl Gfx {
                 text: fmt(ui, DWRITE_FONT_WEIGHT_NORMAL, 13.0, DWRITE_TEXT_ALIGNMENT_TRAILING)?,
                 title: fmt(ui, DWRITE_FONT_WEIGHT_SEMI_BOLD, 13.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
                 icon: fmt(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 14.0, DWRITE_TEXT_ALIGNMENT_LEADING)?,
+                icon_big: fmt(w!("Segoe Fluent Icons"), DWRITE_FONT_WEIGHT_NORMAL, 26.0, DWRITE_TEXT_ALIGNMENT_CENTER)?,
                 dcomp,
                 _target: target,
                 visual,

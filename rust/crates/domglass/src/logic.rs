@@ -82,3 +82,144 @@ mod tests {
         assert_eq!(clock_text(9, 1, 13, 0, 0), "? 1 de ?  00:00");
     }
 }
+
+// ---------------------------------------------------------------- dock (C#: Dock.cs)
+
+/// Dock sizes in DIP (C#: DockHeight, Gap, the item's padding 7/6/7/3 around a 34 px icon).
+pub const DOCK_DIP: f32 = 64.0;
+pub const DOCK_GAP: f32 = 8.0;
+pub const ITEM_W: f32 = 48.0;
+pub const ICON: f32 = 34.0;
+/// Glass rim (1) + the row's margin (6) on each side; the separator takes 6 + 1 + 6.
+pub const DOCK_PAD: f32 = 7.0;
+pub const SEP_W: f32 = 13.0;
+
+/// Width of the dock's glass in DIP for `apps` app icons plus the separator and the Launchpad.
+pub fn dock_width(apps: usize) -> f32 {
+    DOCK_PAD * 2.0 + ITEM_W * apps as f32 + SEP_W + ITEM_W
+}
+
+/// Pinned apps, then running apps that are not pinned, each exe once (case-insensitive), then placed by `order`: listed exes go in
+/// that order, the rest keep their place after them. Never by focus, so icons do not jump when windows switch (C#: Dock.Groups).
+pub fn groups(pinned: &[String], running: &[String], order: &[String]) -> Vec<(String, bool)> {
+    let same = |a: &str, b: &str| a.eq_ignore_ascii_case(b);
+    let mut all: Vec<(String, bool)> = Vec::new();
+    for p in pinned {
+        if !all.iter().any(|(e, _)| same(e, p)) {
+            all.push((p.clone(), true));
+        }
+    }
+    for r in running {
+        if !all.iter().any(|(e, _)| same(e, r)) {
+            all.push((r.clone(), false));
+        }
+    }
+    let rank = |e: &str| order.iter().position(|o| same(o, e)).unwrap_or(usize::MAX);
+    // stable: unlisted ones keep their relative place after the listed ones
+    all.sort_by_key(|(e, _)| rank(e));
+    all
+}
+
+/// Adds the exes seen for the first time to the session's order (closing an app keeps its slot).
+pub fn remember(order: &mut Vec<String>, seen: &[String]) {
+    for e in seen {
+        if !order.iter().any(|o| o.eq_ignore_ascii_case(e)) {
+            order.push(e.clone());
+        }
+    }
+}
+
+/// What a click on an app icon does (C#: Dock.Activate).
+#[derive(Debug, PartialEq, Eq)]
+pub enum Click {
+    Launch,
+    Minimize(usize),
+    Focus(usize),
+}
+
+/// `wins` windows of the app, `focused` the index of the one in front (if it is one of them).
+pub fn click(wins: usize, focused: Option<usize>) -> Click {
+    match (wins, focused) {
+        (0, _) => Click::Launch,
+        (1, Some(i)) => Click::Minimize(i),
+        // not focused: the first window; focused: the next one, round
+        (n, f) => Click::Focus(f.map_or(0, |i| (i + 1) % n)),
+    }
+}
+
+/// Which slot a point (DIP from the glass's left edge) falls on: `Some(i)` app i, `Some(apps)` the Launchpad, `None` nothing.
+pub fn slot_at(x: f32, apps: usize) -> Option<usize> {
+    let x = x - DOCK_PAD;
+    if x < 0.0 {
+        return None;
+    }
+    let i = (x / ITEM_W) as usize;
+    if i < apps {
+        return Some(i);
+    }
+    let lp = x - ITEM_W * apps as f32 - SEP_W;
+    (0.0..ITEM_W).contains(&lp).then_some(apps)
+}
+
+/// Ease-out cubic of the slide (C#: Dock.Step), `p` in 0..=1.
+pub fn ease_out(p: f32) -> f32 {
+    1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
+}
+
+#[cfg(test)]
+mod dock_tests {
+    use super::*;
+
+    fn s(v: &[&str]) -> Vec<String> {
+        v.iter().map(|x| x.to_string()).collect()
+    }
+
+    #[test]
+    fn groups_pins_first_then_running_once_each() {
+        let g = groups(&s(&["C:/a.exe", "C:/B.exe"]), &s(&["c:/b.exe", "C:/c.exe", "C:/c.exe"]), &[]);
+        assert_eq!(g, vec![("C:/a.exe".into(), true), ("C:/B.exe".into(), true), ("C:/c.exe".into(), false)]);
+    }
+
+    #[test]
+    fn groups_follow_the_order_and_unlisted_keep_their_place() {
+        let g = groups(&s(&["a", "b"]), &s(&["c", "d"]), &s(&["c", "A"]));
+        let names: Vec<&str> = g.iter().map(|x| x.0.as_str()).collect();
+        assert_eq!(names, ["c", "a", "b", "d"]);
+    }
+
+    #[test]
+    fn remember_adds_only_new_exes() {
+        let mut o = s(&["a"]);
+        remember(&mut o, &s(&["A", "b", "b"]));
+        assert_eq!(o, s(&["a", "b"]));
+    }
+
+    #[test]
+    fn click_launches_minimizes_or_cycles() {
+        assert_eq!(click(0, None), Click::Launch);
+        assert_eq!(click(1, Some(0)), Click::Minimize(0));
+        assert_eq!(click(1, None), Click::Focus(0));
+        assert_eq!(click(3, None), Click::Focus(0));
+        assert_eq!(click(3, Some(2)), Click::Focus(0));
+        assert_eq!(click(3, Some(0)), Click::Focus(1));
+    }
+
+    #[test]
+    fn slots_cover_apps_separator_and_launchpad() {
+        assert_eq!(dock_width(2), 7.0 * 2.0 + 96.0 + 13.0 + 48.0);
+        assert_eq!(slot_at(3.0, 2), None);
+        assert_eq!(slot_at(7.0, 2), Some(0));
+        assert_eq!(slot_at(7.0 + 50.0, 2), Some(1));
+        assert_eq!(slot_at(7.0 + 96.0 + 5.0, 2), None); // the separator
+        assert_eq!(slot_at(7.0 + 96.0 + 13.0 + 1.0, 2), Some(2));
+        assert_eq!(slot_at(7.0 + 96.0 + 13.0 + 48.0, 2), None);
+    }
+
+    #[test]
+    fn ease_out_ends_where_it_should() {
+        assert_eq!(ease_out(0.0), 0.0);
+        assert_eq!(ease_out(1.0), 1.0);
+        assert_eq!(ease_out(2.0), 1.0);
+        assert!(ease_out(0.5) > 0.5);
+    }
+}

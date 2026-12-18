@@ -38,7 +38,8 @@ ustyfiles-ref` (consulta, fora do repo).
 |---|---|---|
 | ShellWindow (AppBar, vidro) | `bar.rs` | feito: AppBar no topo, `rf-glass` atrás, DirectComposition na frente |
 | TopBar | `bar.rs` | parcial: ≡, título da janela ativa, relógio pt-BR. Faltam menu, bandeja, mídia, bateria, som/rede, sino |
-| Dock, Search, Launchpad, ControlCenter, Notifications, Tray, Previews, FileIndex, WinKey, Settings | — | a fazer |
+| Dock + WindowList + Pins | `dock.rs`, `winlist.rs` | parcial: fixados da barra do Windows + abertos (1 por exe, ordem estável), ponto e pílula, clique (abrir/focar/alternar/minimizar), separador, esconde sozinho com deslize de 230 ms. Faltam miniaturas, menu do botão direito, arrastar para reordenar, ordem salva, Launchpad |
+| Search, Launchpad, ControlCenter, Notifications, Tray, Previews, FileIndex, WinKey, Settings | — | a fazer |
 
 Primeira medição da barra (1 rodada, release, só secundário): na tela em 134–177 ms após o `main`, 84 MB de RAM
 privada estável (3 s e 10 s), exe com 826 KB. O C# usa de 309 a 407 MB.
@@ -46,6 +47,10 @@ Rodar: `rust\target\release\domglass.exe --monitor 1500,-500 --seconds 20` (só 
 Compilar: `%TEMP%\dg-cargo.cmd build --release -p domglass` (vcvars + cargo; 33 s).
 Prints: `%TEMP%
 f-shots\lado-a-lado-barra.png` (WacOS x nosso, mesmo fundo).
+
+Barra + dock (1 rodada, release, só secundário): na tela em 537 ms após o `main` (os ícones e os atalhos resolvidos
+por COM pesam; não medido em separado), 110 MB de RAM privada estável. `--dock-shown` deixa o dock fixo para prints.
+Print: `%TEMP%\rf-shots\lado-a-lado-dock.png`.
 
 ## Próximo passo
 Terminar a TopBar (menu ≡, bandeja, mídia, som/rede, sino) e depois o Dock. Medir a RAM a cada peça. Ainda não
