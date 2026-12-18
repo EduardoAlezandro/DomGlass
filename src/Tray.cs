@@ -8,7 +8,7 @@ using Forms = System.Windows.Forms;
 
 namespace DomGlass;
 
-/// Background apps' tray icons. ManagedShell hosts the notification area (like RetroBar) and forwards everything to
+/// Background apps' tray icons. ManagedShell hosts the notification area (like RetroBar) and forwards every icon to
 /// explorer's own tray, so the icons still exist there if DomGlass exits.
 static class Tray
 {
@@ -67,9 +67,7 @@ sealed class TrayFlyout : GlassPopup
               </DataTemplate.Triggers>
             </DataTemplate>
             """);
-        // Helper processes DomGlass runs for itself (Everything = file search) are a service, not something to show.
-        if (Tray.Icons != null)
-            items.ItemsSource = new System.Windows.Data.ListCollectionView(Tray.Icons) { Filter = o => o is NotifyIcon i && !IsService(i) };
+        items.ItemsSource = Tray.Icons;
 
         // Right-clicking hands focus to the app's menu: stay open, close on a click outside (with no menu up) or Esc.
         StayOnDeactivate = true;
@@ -92,12 +90,6 @@ sealed class TrayFlyout : GlassPopup
         root.Children.Add(empty);
         Content = ShellWindow.Surface(root, 8);
         IsVisibleChanged += (_, _) => OpenChanged?.Invoke(IsVisible);
-    }
-
-    static bool IsService(NotifyIcon i)
-    {
-        try { return System.IO.Path.GetFileNameWithoutExtension(i.Path ?? "").Equals("Everything", StringComparison.OrdinalIgnoreCase); }
-        catch { return false; }
     }
 
     static void Send(MouseEventArgs e, Action<NotifyIcon, uint> forward)

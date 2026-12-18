@@ -31,24 +31,25 @@ Configurações: `%APPDATA%\DomGlass\settings.json`.
 
 - AtlasOS (Windows 11, build 26300). Monitor principal 3440x1440 ultrawide em (0,0); segundo 1920x1080 em (836,-1080).
 - Só cabo de rede; sem Wi-Fi e sem Bluetooth. Wallpaper Engine ativo. "Cor de destaque nas barras de título" ligada.
-- Everything instalado (busca de arquivos via `es.exe`; o índice do Windows no AtlasOS é mínimo).
+- O índice do Windows no AtlasOS é mínimo; por isso a busca de arquivos usa o índice próprio (FileIndex.cs).
 
 ## Arquivos (src/)
 
 | Arquivo | O quê |
 |---|---|
-| App.cs | Main (`--selftest`, `--exit`, `--open`), tema XAML (estilos Glass, DockItem, ResultItem, slider, menus), Rebuild por monitor, Taskbar hide/restore, Display.MaxRefreshRate |
+| App.cs | Main (`--selftest`, `--indexbench`, `--exit`, `--open`), tema XAML (estilos Glass, DockItem, ResultItem, slider, menus), Rebuild por monitor, Taskbar hide/restore, Display.MaxRefreshRate |
 | ShellWindow.cs | Base das AppBars (barra e dock), `Surface()` (vidro com borda), GlassPopup (base dos painéis: ShowAt, AnimateIn, Dismiss, StayOnDeactivate, GlassTint), SmoothScroll |
 | Native.cs | P/Invoke; `ApplyGlass(h, tint)` |
 | TopBar.cs | Barra: menu ≡ (Pesquisar, Launchpad, Configurações, Sair), título da janela ativa, seta da bandeja, aba de música, bateria, aba som+rede (abre a central), sino+relógio (abre notificações) |
 | Dock.cs | Dock que se esconde: fixados da barra de tarefas + apps abertos nos dois monitores, item Launchpad no fim, `Dock.Held` mantém visível |
 | Previews.cs | Miniaturas ao vivo (DWM thumbnails) ao parar o mouse num app aberto do dock; nunca pega o foco |
-| Launcher.cs | Search estilo Spotlight (tecla Win): seções, calculadora, Everything, Ctrl+Enter mostra na pasta, arrastável pela alça, redimensionável, tamanho e zoom por monitor |
+| Launcher.cs | Search estilo Spotlight (tecla Win): seções, calculadora, arquivos, Ctrl+Enter mostra na pasta, arrastável pela alça, redimensionável, tamanho e zoom por monitor |
 | Launchpad.cs | Grade de apps; até 1500 px de largura no ultrawide; rolagem suave; ícones grandes pré-carregados |
 | ControlCenter.cs | Central de controle (Ethernet/Wi-Fi, Bluetooth, som com barra segmentada, brilho DDC/CI, atalhos, mídia, CPU/memória/GPU, energia) + SystemStats |
 | Notifications.cs | Leitura das notificações do Windows (UserNotificationListener), painel com relógio grande, dispensar e "Limpar tudo" |
-| Tray.cs | Bandeja via ManagedShell (NuGet): ícones dos apps em segundo plano, cliques repassados, esconde o Everything |
-| Search.cs | Result, Pins (fixados da barra de tarefas), AppIndex (+ pré-carga de ícones, filtro IsApp), FileSearch (Everything), Calc, ShellIcons (Get 32 px, Large via IShellItemImageFactory) |
+| Tray.cs | Bandeja via ManagedShell (NuGet): ícones dos apps em segundo plano, cliques repassados |
+| Search.cs | Result, Pins (fixados da barra de tarefas), AppIndex (+ pré-carga de ícones, filtro IsApp), FileSearch (FileIndex; índice do Windows até a 1ª varredura), Calc, ShellIcons (Get 32 px, Large via IShellItemImageFactory) |
+| FileIndex.cs | Índice próprio de arquivos: nomes num blob Latin-1, pai e data em `int[]`, salvo em `%LOCALAPPDATA%\DomGlass\files.idx`, varredura em thread de prioridade baixa a cada boot, FileSystemWatcher por disco fixo. ~585 mil entradas = ~19 MB, busca < 20 ms |
 | SystemControls.cs | Volume (Core Audio), Brightness (DDC/CI), Wireless, Media, DarkMode, Power |
 | Settings.cs / SettingsWindow.cs | Configurações (monitores da barra e do dock, cor de destaque, escurecer o vidro, fixados, SearchLayouts por monitor) |
 | WinKey.cs | Hook de teclado: tecla Win sozinha abre o search |

@@ -219,7 +219,7 @@ sealed class Launcher : GlassPopup
         if (list.SelectedItem != null) list.ScrollIntoView(r[0]);
 
         if (q.Length < 2) return;
-        await Task.Delay(120); // let fast typing settle before asking Everything / the index
+        await Task.Delay(120); // let fast typing settle before asking the file index
         if (id != seq) return;
         var files = await Task.Run(() => FileSearch.Query(q, 12));
         if (id != seq || files.Count == 0) return;

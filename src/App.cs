@@ -12,6 +12,9 @@ sealed class App : Application
     static int Main(string[] args)
     {
         if (args.Contains("--selftest")) return SelfTest();
+        // `DomGlass.exe --indexbench <consulta>`: scans the real drives and reports size and speed of the file index.
+        int bench = Array.IndexOf(args, "--indexbench");
+        if (bench >= 0) return IndexBench(string.Join(' ', args.Skip(bench + 1)));
         using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Exit");
         if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
         // `DomGlass.exe --open search|launchpad|control|notifications|tray|previews` opens a panel in the running instance (tests without touching mouse/keyboard).
@@ -59,8 +62,7 @@ sealed class App : Application
         rehide.Tick += (_, _) => Taskbar.Hide();
         SystemEvents.DisplaySettingsChanged += (_, _) => Dispatcher.BeginInvoke(new Action(Rebuild));
         Rebuild();
-        System.Text.Encoding.RegisterProvider(System.Text.CodePagesEncodingProvider.Instance); // OEM code page for es.exe output
-        FileSearch.EnsureEverything();
+        FileIndex.Start();
         AppIndex.Refresh();
         Launcher.Warm();
         ControlCenter.Warm();
@@ -375,8 +377,100 @@ sealed class App : Application
                && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _)
                && Previews.Fit(1920, 1080, 216, 136) == (216, 121) && Previews.Fit(800, 1600, 216, 136) == (68, 136)
                && Previews.Fit(100, 50, 216, 136) == (100, 50) && Previews.Fit(0, 0, 216, 136) == (0, 0)
-               && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity"); // Salvar não pode lançar
+               && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity") // Salvar não pode lançar
+               && FileIndexTest();
         return ok ? 0 : 1;
+    }
+
+    /// File index on a fake drive: all words, accents/case, newest first, folders, delete, rename, watcher upserts.
+    static bool FileIndexTest()
+    {
+        static DateTime D(int y, int m = 1) => new(y, m, 1, 0, 0, 0, DateTimeKind.Utc);
+        var ix = new FileIndex();
+        int c = ix.Add(-1, "C:", true, D(2020));
+        int docs = ix.Add(c, "Documentos", true, D(2020));
+        ix.Add(docs, "Relatório Final.docx", false, D(2024));
+        ix.Add(docs, "relatorio final v2.docx", false, D(2025));
+        ix.Add(docs, "Final do ano.txt", false, D(2026));
+        int sub = ix.Add(docs, "Relatórios", true, D(2023));
+        ix.Add(sub, "日本 relatorio.pdf", false, D(2022));
+        ix.Trim();
+        List<string> F(string q, int max = 10) => ix.Find(q, max).Select(r => r.Path).ToList();
+        bool ok = F("RELATÓRIO final").SequenceEqual(new[] { @"C:\Documentos\relatorio final v2.docx", @"C:\Documentos\Relatório Final.docx" })
+               && F("relat").SequenceEqual(new[] { @"C:\Documentos\relatorio final v2.docx", @"C:\Documentos\Relatório Final.docx",
+                      @"C:\Documentos\Relatórios", @"C:\Documentos\Relatórios\日本 relatorio.pdf" })
+               && ix.Find("relatorios", 10).Single().Dir
+               && F("日本").Count == 1 && F("final", 1).Single() == @"C:\Documentos\Final do ano.txt"
+               && F("final xyz").Count == 0 && F("   ").Count == 0;
+        ix.Remove(@"C:\Documentos\Relatórios");
+        ok &= F("pdf").Count == 0 && F("relat").Count == 2;
+        ok &= ix.Rename(@"C:\Documentos\Final do ano.txt", @"C:\Documentos\Balanço.txt") && F("balanco").Count == 1 && F("ano").Count == 0;
+        ok &= ix.Upsert(@"C:\Documentos\novo.txt", false, D(2026, 6)) >= 0 && ix.Upsert(@"C:\Documentos\NOVO.txt", false, D(2026, 7)) < 0
+              && F("o").First() == @"C:\Documentos\novo.txt"
+              && ix.Upsert(@"C:\Documentos\node_modules", true, D(2026)) < 0 && ix.Upsert(@"C:\Windows", true, D(2026)) < 0
+              && ix.Upsert(@"C:\NaoIndexada\x.txt", false, D(2026)) < 0
+              && ix.Upsert(@"C:\Documentos\.gradle", true, D(2026)) < 0 && ix.Upsert(@"C:\Documentos\.env", false, D(2020)) >= 0;
+        return ok;
+    }
+
+    [System.Runtime.InteropServices.DllImport("kernel32.dll")] static extern bool AttachConsole(int pid);
+
+    /// `--indexbench <consulta>`: real scan of the fixed drives; numbers go to the console and to %TEMP%\DomGlass-indexbench.txt.
+    static int IndexBench(string q)
+    {
+        GC.Collect();
+        long before = GC.GetTotalMemory(true);
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        var ix = FileIndex.Scan();
+        var scan = sw.Elapsed;
+        long after = GC.GetTotalMemory(true);
+        var r = ix.Find(q, 10); // warm-up
+        sw.Restart();
+        for (int i = 0; i < 20; i++) r = ix.Find(q, 10);
+        double query = sw.Elapsed.TotalMilliseconds / 20;
+        var idx = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DomGlass-indexbench.idx");
+        sw.Restart();
+        ix.Save(idx);
+        var save = sw.Elapsed;
+        sw.Restart();
+        var loaded = FileIndex.Load(idx);
+        var load = sw.Elapsed;
+        long disk = new System.IO.FileInfo(idx).Length;
+        System.IO.File.Delete(idx);
+        var lines = new List<string>
+        {
+            $"entradas:  {ix.Count:N0}",
+            $"varredura: {scan.TotalSeconds:F1} s",
+            $"RAM:       {(after - before) / 1048576.0:F1} MB",
+            $"disco:     {disk / 1048576.0:F1} MB (salvar {save.TotalMilliseconds:F0} ms, carregar {load.TotalMilliseconds:F0} ms, {loaded?.Count:N0} entradas)",
+            $"consulta:  \"{q}\" {query:F2} ms (média de 20)",
+        };
+        lines.AddRange(r.Select(x => (x.Dir ? "  [pasta] " : "          ") + x.Path));
+
+        // Watcher: create, rename and delete a real file in Documents; time until the index reflects each change.
+        FileIndex.Serve(ix);
+        var docs = Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
+        var tag = "domglassbench" + Environment.ProcessId;
+        string a = System.IO.Path.Combine(docs, tag + "a.txt"), b = System.IO.Path.Combine(docs, tag + "b.txt");
+        string Wait(Func<bool> done)
+        {
+            var t = System.Diagnostics.Stopwatch.StartNew();
+            while (!done() && t.ElapsedMilliseconds < 10000) Thread.Sleep(20);
+            return done() ? $"{t.ElapsedMilliseconds} ms" : "NÃO apareceu em 10 s";
+        }
+        bool Has(string name) => FileIndex.Query(tag, 10).Any(x => x.Path.EndsWith(name));
+        System.IO.File.WriteAllText(a, "x");
+        var created = Wait(() => Has("a.txt"));
+        System.IO.File.Move(a, b);
+        var renamed = Wait(() => Has("b.txt") && !Has("a.txt"));
+        System.IO.File.Delete(b);
+        var deleted = Wait(() => !Has("b.txt"));
+        lines.Add($"watcher em {docs}: criado {created}, renomeado {renamed}, apagado {deleted}");
+        GC.KeepAlive(ix);
+        var log = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DomGlass-indexbench.txt");
+        System.IO.File.WriteAllLines(log, lines);
+        if (AttachConsole(-1)) Console.WriteLine(Environment.NewLine + string.Join(Environment.NewLine, lines) + Environment.NewLine + "(também em " + log + ")");
+        return 0;
     }
 }
 

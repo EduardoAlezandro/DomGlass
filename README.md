@@ -5,7 +5,7 @@ Barra no topo, dock, busca, Launchpad, central de controle e notificações em v
 - **Barra no topo:** menu ≡ (pesquisar, Launchpad, configurações, sair), título da janela ativa, apps em segundo plano (bandeja), música tocando, bateria, som e rede (abre a central) e relógio com notificações.
 - **Dock embaixo:** fixados da barra de tarefas do Windows, apps abertos nos monitores e o Launchpad no fim. Clicar foca, minimiza ou alterna entre as janelas do app. Parar o mouse sobre um app aberto mostra a miniatura ao vivo de cada janela (clicar abre, ✕ fecha). O botão direito fixa, desafixa, abre nova janela ou fecha.
 - **Busca no lugar do Iniciar:** a tecla Windows sozinha abre (Win+qualquer tecla continua do Windows; Ctrl+Esc abre o Iniciar). Sem texto, mostra os fixados e todos os apps. Com texto, mostra apps, arquivos, pastas e o resultado de contas (`12*3+4`). Enter abre, Ctrl+Enter mostra na pasta, Esc fecha. Arrasta pela alça, redimensiona pelas bordas e tem zoom (Ctrl+roda, Ctrl +/-), com tamanho e zoom guardados por monitor.
-- **Arquivos pelo [Everything](https://www.voidtools.com/):** se ele estiver instalado (`winget install voidtools.Everything voidtools.Everything.Cli`), a busca cobre todos os discos na hora. Sem ele, usa o índice do Windows Search.
+- **Arquivos com índice próprio:** o DomGlass indexa os nomes de todos os discos fixos (sem pastas de sistema, ocultas, de programas e de build), em cerca de 20 MB de memória, sem processo extra e sem admin. Arquivos novos, renomeados ou apagados entram na busca em segundos. O índice fica salvo em `%LOCALAPPDATA%\DomGlass\files.idx`, então a busca funciona logo depois do boot; até a primeira varredura terminar, usa o índice do Windows Search.
 - **Central de controle** (som e rede na barra): rede cabeada ou Wi-Fi, Bluetooth, som, brilho do monitor via DDC/CI, modo escuro, manter acordado, modo avião, mudo, mídia tocando, uso de processador, memória e GPU, e energia.
 - **Notificações:** as do Windows, com relógio grande, dispensar e limpar tudo.
 - **Launchpad:** grade com todos os apps, busca e rolagem suave.
@@ -31,7 +31,8 @@ dotnet build -c Release
 | `DomGlass.exe` | Inicia (só uma instância) |
 | `DomGlass.exe --exit` | Fecha a instância que está rodando e devolve a barra de tarefas |
 | `DomGlass.exe --open search` | Abre um painel na instância em execução (`search`, `launchpad`, `control`, `notifications`, `tray`, `previews`) |
-| `DomGlass.exe --selftest` | Testa a lógica de agrupamento do dock e a escolha de monitores (código de saída 0 = ok) |
+| `DomGlass.exe --selftest` | Testa a lógica de agrupamento do dock, a escolha de monitores e a busca do índice de arquivos (código de saída 0 = ok) |
+| `DomGlass.exe --indexbench <busca>` | Varre os discos e mostra entradas, tempo de varredura, memória do índice, tempo da busca e os 10 primeiros resultados |
 
 As configurações ficam em `%APPDATA%\DomGlass\settings.json`.
 
