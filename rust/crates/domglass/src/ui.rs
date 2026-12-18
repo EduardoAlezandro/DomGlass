@@ -9,7 +9,7 @@ use std::rc::Rc;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::Common::{D2D_RECT_F, D2D_SIZE_U, D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_PIXEL_FORMAT};
 use windows::Win32::Graphics::Direct2D::{
-    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE,
+    D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_BITMAP_OPTIONS_NONE, D2D1_LAYER_PARAMETERS1, ID2D1Layer, D2D1_BITMAP_PROPERTIES1, D2D1_DRAW_TEXT_OPTIONS_NONE,
     D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, D2D1_ROUNDED_RECT, ID2D1Bitmap1, ID2D1DeviceContext, ID2D1SolidColorBrush,
 };
 use windows::Win32::Graphics::DirectWrite::{
@@ -274,12 +274,29 @@ impl Canvas {
         true
     }
     /// Ends a `fade_clip` (pass what it returned).
-    pub fn unfade(&self, layered: bool) {
+    pub fn unfade_clip(&self, layered: bool) {
         if layered {
             unsafe { self.dc.PopLayer() }
         } else {
             self.unclip();
         }
+    }
+    /// Everything drawn until `unfade` is composed at `opacity` (a fade of a whole group).
+    pub fn fade(&self, opacity: f32) {
+        let p = D2D1_LAYER_PARAMETERS1 { contentBounds: D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 }, maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, maskTransform: Default::default(), opacity, ..Default::default() };
+        unsafe { self.dc.PushLayer(&p, None::<&ID2D1Layer>) }
+    }
+    pub fn unfade(&self) {
+        unsafe { self.dc.PopLayer() }
+    }
+    /// Everything drawn until `unscale` is scaled by `k` around (cx, cy) (DIP).
+    pub fn scale(&self, cx: f32, cy: f32, k: f32) {
+        let (x, y) = (self.ox + cx, self.oy + cy);
+        let m = windows_numerics::Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: x * (1.0 - k), M32: y * (1.0 - k) };
+        unsafe { self.dc.SetTransform(&m) }
+    }
+    pub fn unscale(&self) {
+        unsafe { self.dc.SetTransform(&windows_numerics::Matrix3x2::identity()) }
     }
 }
 
@@ -294,19 +311,22 @@ pub fn fade_stops(h: f32, top: f32, bottom: f32) -> (f32, f32) {
 pub fn icon_bitmap<'a>(dc: &ID2D1DeviceContext, cache: &'a mut HashMap<(String, u32), Option<ID2D1Bitmap1>>, name: &str, px: u32) -> Option<&'a ID2D1Bitmap1> {
     let key = (name.to_lowercase(), px);
     if !cache.contains_key(&key) {
-        let bmp = crate::icons::load(name, px).and_then(|p| {
-            let props = D2D1_BITMAP_PROPERTIES1 {
-                pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
-                dpiX: 96.0,
-                dpiY: 96.0,
-                bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
-                ..Default::default()
-            };
-            unsafe { dc.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.bgra.as_ptr() as *const _), p.w * 4, &props).ok() }
-        });
+        let bmp = crate::icons::load(name, px).and_then(|p| px_bitmap(dc, &p));
         cache.insert(key.clone(), bmp);
     }
     cache.get(&key).and_then(|b| b.as_ref())
+}
+
+/// Premultiplied BGRA pixels as a Direct2D bitmap of this device.
+pub fn px_bitmap(dc: &ID2D1DeviceContext, p: &crate::icons::Px) -> Option<ID2D1Bitmap1> {
+    let props = D2D1_BITMAP_PROPERTIES1 {
+        pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+        dpiX: 96.0,
+        dpiY: 96.0,
+        bitmapOptions: D2D1_BITMAP_OPTIONS_NONE,
+        ..Default::default()
+    };
+    unsafe { dc.CreateBitmap(D2D_SIZE_U { width: p.w, height: p.h }, Some(p.bgra.as_ptr() as *const _), p.w * 4, &props).ok() }
 }
 
 // ------------------------------------------------------------------ window

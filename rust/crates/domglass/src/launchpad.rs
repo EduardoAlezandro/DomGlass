@@ -245,7 +245,7 @@ impl Launchpad {
                 c.text(name, Style::new(12.0, Weight::Normal, Align::Center).wrapped(), label, 0xFFFF_FFFF);
                 c.unclip();
             }
-            c.unfade(layered);
+            c.unfade_clip(layered);
         });
         if let Err(e) = r {
             log::warn!("launchpad: draw failed: {e}");

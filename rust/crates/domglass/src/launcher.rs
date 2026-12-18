@@ -582,7 +582,14 @@ impl Launcher {
         match (act, path) {
             (Act::CopyValue, _) => ui::set_clipboard(self.win.hwnd, &it.target),
             (Act::CopyPath, Some(p)) => ui::set_clipboard(self.win.hwnd, &p),
-            (Act::Location, Some(p)) => search::show_location(&p),
+            (Act::Location, Some(p)) => {
+                // DomGlass's own file manager, the file or folder selected in the folder it is in
+                let path = std::path::Path::new(&p);
+                match (path.parent(), path.file_name()) {
+                    (Some(dir), Some(name)) => crate::explorer::open_at(&dir.to_string_lossy(), Some(&name.to_string_lossy())),
+                    _ => crate::explorer::open_at(&p, None),
+                }
+            }
             (Act::Admin, Some(p)) => search::run_admin(&p),
             _ => search::open(&it.target),
         }
@@ -890,7 +897,7 @@ fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usi
         c.text(&it.title, title_style, R::new(tx, row.y + 6.0, tw, h / 2.0 - 4.0 + if it.is_top { 2.0 } else { 0.0 }), 0xFFFF_FFFF);
         c.text(&it.subtitle, sub_style, R::new(tx, row.y + h / 2.0 - 1.0, tw, h / 2.0 - 7.0), white(0x99));
     }
-    c.unfade(layered);
+    c.unfade_clip(layered);
     // a thin thumb, only a faint one
     let total = tops.last().copied().unwrap_or(0.0);
     if total > l.h && l.h > 0.0 {

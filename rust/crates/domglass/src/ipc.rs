@@ -23,10 +23,12 @@ pub enum Cmd {
     Genie,
     /// the bar's menu, at the left of the first bar
     Menu,
+    /// the file manager
+    Explorer,
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 8] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews, Cmd::Genie, Cmd::Menu];
+    pub const ALL: [Cmd; 9] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews, Cmd::Genie, Cmd::Menu, Cmd::Explorer];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -38,6 +40,7 @@ impl Cmd {
             Cmd::Previews => "previews",
             Cmd::Genie => "genie",
             Cmd::Menu => "menu",
+            Cmd::Explorer => "explorer",
         }
     }
 
@@ -58,6 +61,7 @@ pub fn dispatch(c: Cmd) {
         Cmd::Previews => crate::dock::peek(),
         Cmd::Genie => crate::dock::genie_demo(),
         Cmd::Menu => crate::bar::menu_demo(),
+        Cmd::Explorer => crate::explorer::toggle(),
         Cmd::Control | Cmd::Notifications | Cmd::Tray => crate::bar::open_panel(c.name()),
     }
 }
@@ -147,7 +151,7 @@ mod tests {
             assert_eq!(Cmd::parse(c.name()), Some(c));
         }
         assert_eq!(Cmd::parse(""), None);
-        assert_eq!(Cmd::ALL.len(), 8);
+        assert_eq!(Cmd::ALL.len(), 9);
     }
 
     #[test]

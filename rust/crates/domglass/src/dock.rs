@@ -815,6 +815,7 @@ const ID_LAUNCHPAD: usize = 12;
 const ID_WINSET: usize = 13;
 const ID_OWN: usize = 14;
 const ID_QUIT: usize = 15;
+const ID_FILES: usize = 16;
 
 /// Shows the menu at the pointer and runs the choice. Called with no borrow of `DOCKS` held: the menu loop pumps messages.
 fn context_menu(hwnd: HWND, target: Target) {
@@ -842,6 +843,7 @@ fn context_menu(hwnd: HWND, target: Target) {
                 items.extend([
                     item(ID_TASKMGR, "Gerenciador de Tarefas", Some(Icon::Activity)),
                     item(ID_SEARCH, "Pesquisar", Some(Icon::Search)),
+                    item(ID_FILES, "Arquivos", Some(Icon::Folder)),
                     item(ID_LAUNCHPAD, "Launchpad", Some(Icon::LayoutGrid)),
                     sep(),
                     item(ID_WINSET, "Configurações do Windows", Some(Icon::Monitor)),
@@ -877,6 +879,7 @@ fn context_menu(hwnd: HWND, target: Target) {
             }
             (ID_TASKMGR, _) => run("taskmgr.exe"),
             (ID_SEARCH, _) => crate::launcher::toggle(),
+            (ID_FILES, _) => crate::explorer::toggle(),
             (ID_LAUNCHPAD, _) => launchpad::toggle(),
             (ID_WINSET, _) => run("ms-settings:"),
             (ID_OWN, _) => crate::settings_win::open(),

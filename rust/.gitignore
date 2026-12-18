@@ -2,3 +2,4 @@
 *.pdb
 .omc/
 /target-wt
+/target-ex
