@@ -1,0 +1,13 @@
+[package]
+name = "domglass"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+publish.workspace = true
+description = "DomGlass: top bar, dock and panels in glass for Windows 11 (Rust port of the C# app in ../../src)"
+
+[dependencies]
+log.workspace = true
+windows.workspace = true
+windows-core.workspace = true
+rf-glass = { path = "../rf-glass" }
