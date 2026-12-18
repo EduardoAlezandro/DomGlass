@@ -75,6 +75,8 @@ static class Native
         int on = 1, round = 2, none = 1;
         DwmSetWindowAttribute(h, 20, ref on, 4);    // DWMWA_USE_IMMERSIVE_DARK_MODE
         DwmSetWindowAttribute(h, 33, ref round, 4); // DWMWA_WINDOW_CORNER_PREFERENCE = round
+        int noColor = unchecked((int)0xFFFFFFFE); // DWMWA_COLOR_NONE
+        DwmSetWindowAttribute(h, 35, ref noColor, 4); // DWMWA_CAPTION_COLOR: no accent-colored title strip on resizable windows
         // Clear glass (tint 0) uses Windows 11's own acrylic backdrop: the legacy accent policy below is painted as a flat
         // fallback color on active windows by current builds. Tinted glass keeps the accent policy (no system backdrop).
         int backdrop = tint == 0 ? 3 : none; // DWMSBT_TRANSIENTWINDOW (acrylic) : DWMSBT_NONE
