@@ -24,6 +24,32 @@ use windows::Win32::UI::Input::KeyboardAndMouse::{GetDoubleClickTime, TME_LEAVE,
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, Interface, PCWSTR, w};
 
+mod ops;
+mod preview;
+mod shell;
+
+pub use shell::{folder_arg, menu_msg};
+
+/// Folders open in DomGlass (read from the registry at start, kept in step by [`set_default_explorer`]): the Win+E hook reads it on
+/// every key, so it must not touch the registry there.
+pub static FOLDERS_HERE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+pub fn is_default_explorer() -> bool {
+    let on = shell::is_default();
+    FOLDERS_HERE.store(on, AtomicOrdering::Relaxed);
+    on
+}
+
+/// Folders (and Win+E) open in DomGlass, or in the Windows Explorer again. False when the registry refused.
+pub fn set_default_explorer(on: bool) -> bool {
+    let ok = shell::set_default(on);
+    if is_default_explorer() {
+        crate::winkey::start(unsafe { windows::Win32::System::Threading::GetCurrentThreadId() }); // Win+E, now (called on the UI thread)
+    }
+    log::info!("explorer: folders open in {} ({})", if FOLDERS_HERE.load(AtomicOrdering::Relaxed) { "DomGlass" } else { "the Windows Explorer" }, if ok { "ok" } else { "failed" });
+    ok
+}
+
 use crate::anim::{self, Clock, Spring};
 use crate::icons::Px;
 use crate::lucide::Icon;
@@ -34,7 +60,15 @@ const RADIUS: f32 = 26.0;
 /// The same smoky glass as the search.
 const SMOKE: Argb = 0x8C1E_1818;
 const SIDE_W: f32 = 212.0;
-const TOP_H: f32 = 62.0;
+/// the tab strip, then the toolbar
+const TAB_H: f32 = 40.0;
+const TOOL_H: f32 = 50.0;
+const TOP_H: f32 = TAB_H + TOOL_H;
+/// a pane's own title row when the tab is split
+const PANE_H: f32 = 28.0;
+const WIN_BTN: f32 = 40.0;
+const TAB_W: f32 = 200.0;
+const PREVIEW_W: f32 = 300.0;
 const HEAD_H: f32 = 30.0;
 const FOOT_H: f32 = 32.0;
 const ROW: f32 = 32.0;
@@ -412,36 +446,68 @@ pub enum Mode {
     Grid,
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Default)]
 pub struct Geo {
     pub side: R,
+    /// the tab strip (between the sidebar and the window buttons) and its "+"
+    pub tabs: R,
+    pub min: R,
+    pub max: R,
+    pub close: R,
     pub back: R,
     pub fwd: R,
+    pub up: R,
     pub path: R,
     pub field: R,
     pub list_btn: R,
     pub grid_btn: R,
-    pub close: R,
-    /// the column titles (list mode)
-    pub head: R,
-    pub body: R,
+    pub split_btn: R,
+    pub preview_btn: R,
+    /// where the panes go, side by side when split
+    pub panes: R,
+    /// the preview column (0 wide when off)
+    pub preview: R,
     pub foot_line: f32,
 }
 
-pub fn geo(w: f32, h: f32, mode: Mode) -> Geo {
+/// The window's layout, `preview_w` the preview column's width now (it animates open).
+pub fn geo(w: f32, h: f32, preview_w: f32) -> Geo {
     let x0 = SIDE_W;
-    let close = R::new(w - 16.0 - 30.0, 16.0, 30.0, 30.0);
-    let grid_btn = R::new(close.x - 14.0 - 30.0, 16.0, 30.0, 30.0);
-    let list_btn = R::new(grid_btn.x - 32.0, 16.0, 30.0, 30.0);
-    let fw = ((w - x0) * 0.3).clamp(140.0, 240.0);
-    let field = R::new(list_btn.x - 12.0 - fw, 15.0, fw, 32.0);
-    let back = R::new(x0 + 14.0, 16.0, 30.0, 30.0);
-    let fwd = R::new(back.right() + 2.0, 16.0, 30.0, 30.0);
-    let path = R::new(fwd.right() + 10.0, 15.0, (field.x - 12.0 - fwd.right() - 10.0).max(0.0), 32.0);
+    let wb = |n: f32| R::new(w - 10.0 - WIN_BTN * n, 6.0, WIN_BTN, 28.0);
+    let (close, max, min) = (wb(1.0), wb(2.0), wb(3.0));
+    let tabs = R::new(x0 + 10.0, 4.0, (min.x - 8.0 - x0 - 10.0).max(0.0), TAB_H - 6.0);
+    let y = TAB_H + 10.0;
+    let preview_btn = R::new(w - 16.0 - 30.0, y, 30.0, 30.0);
+    let split_btn = R::new(preview_btn.x - 32.0, y, 30.0, 30.0);
+    let grid_btn = R::new(split_btn.x - 14.0 - 30.0, y, 30.0, 30.0);
+    let list_btn = R::new(grid_btn.x - 32.0, y, 30.0, 30.0);
+    let fw = ((w - x0) * 0.26).clamp(130.0, 230.0);
+    let field = R::new(list_btn.x - 12.0 - fw, y - 1.0, fw, 32.0);
+    let back = R::new(x0 + 14.0, y, 30.0, 30.0);
+    let fwd = R::new(back.right() + 2.0, y, 30.0, 30.0);
+    let up = R::new(fwd.right() + 2.0, y, 30.0, 30.0);
+    let path = R::new(up.right() + 10.0, y - 1.0, (field.x - 12.0 - up.right() - 10.0).max(0.0), 32.0);
     let foot_line = h - FOOT_H;
-    let head = R::new(x0 + 8.0, TOP_H, (w - x0 - 16.0).max(0.0), if mode == Mode::List { HEAD_H } else { 0.0 });
+    let pw = preview_w.min((w - x0 - 200.0).max(0.0));
+    let panes = R::new(x0 + 1.0, TOP_H, (w - x0 - 1.0 - pw).max(0.0), (foot_line - TOP_H).max(0.0));
+    let preview = R::new(panes.right(), TOP_H, pw, panes.h);
+    Geo { side: R::new(0.0, 0.0, x0, h), tabs, min, max, close, back, fwd, up, path, field, list_btn, grid_btn, split_btn, preview_btn, panes, preview, foot_line }
+}
+
+/// The `n` panes of a tab side by side in `area` (1 DIP apart, for the divider).
+pub fn pane_areas(area: R, n: usize) -> Vec<R> {
+    let n = n.max(1);
+    let w = (area.w - (n - 1) as f32) / n as f32;
+    (0..n).map(|i| R::new(area.x + i as f32 * (w + 1.0), area.y, w, area.h)).collect()
+}
+
+/// Inside one pane's area: its label (split only, the folder's name), the column titles (list mode) and the items.
+pub fn pane_parts(area: R, mode: Mode, labeled: bool) -> (R, R, R) {
+    let label = R::new(area.x, area.y, area.w, if labeled { PANE_H } else { 0.0 });
+    let head = R::new(area.x + 8.0, label.bottom(), (area.w - 16.0).max(0.0), if mode == Mode::List { HEAD_H } else { 0.0 });
     let top = head.bottom() + if mode == Mode::List { 0.0 } else { 6.0 };
-    Geo { side: R::new(0.0, 0.0, x0, h), back, fwd, path, field, list_btn, grid_btn, close, head, body: R::new(x0 + 8.0, top, (w - x0 - 16.0).max(0.0), (foot_line - top - 4.0).max(0.0)), foot_line }
+    let body = R::new(area.x + 8.0, top, (area.w - 16.0).max(0.0), (area.bottom() - top - 4.0).max(0.0));
+    (label, head, body)
 }
 
 /// The list's columns in a body `w` wide: (key, x from the body's left, width). Narrow windows drop the type, then the date.
@@ -644,7 +710,8 @@ fn lnk_target(path: &str) -> Option<String> {
     }
 }
 
-/// SHFileOperation, the shell's own copy/move/delete with its progress, conflict and confirmation dialogs. Ok(true) = done,
+/// SHFileOperation, the shell's own delete (to the Recycle Bin, with its confirmation when the bin cannot take it; copy and move
+/// are ours, see `ops`). Ok(true) = done,
 /// Ok(false) = the user cancelled, Err = the shell's error code.
 fn shell_op(hwnd: HWND, func: u32, from: &[String], to: Option<&str>, flags: u16) -> Result<bool, i32> {
     use windows::Win32::UI::Shell::{SHFILEOPSTRUCTW, SHFileOperationW};
@@ -666,10 +733,7 @@ fn shell_op(hwnd: HWND, func: u32, from: &[String], to: Option<&str>, flags: u16
     Ok(!op.fAnyOperationsAborted.as_bool())
 }
 
-const FO_MOVE: u32 = 1;
-const FO_COPY: u32 = 2;
 const FO_DELETE: u32 = 3;
-const FOF_RENAMEONCOLLISION: u16 = 0x8;
 const FOF_ALLOWUNDO: u16 = 0x40;
 const FOF_WANTNUKEWARNING: u16 = 0x4000;
 
@@ -752,25 +816,30 @@ fn clipboard_files(hwnd: HWND) -> Option<(Vec<String>, bool)> {
 /// Bumped on every folder change: the worker skips what was asked for an older folder.
 static GEN: AtomicU64 = AtomicU64::new(0);
 static READY: Mutex<Option<HashMap<String, Option<Arc<Px>>>>> = Mutex::new(None);
-static WORKER: OnceLock<Mutex<Sender<(String, u64, isize)>>> = OnceLock::new();
+static WORKER: OnceLock<Mutex<Sender<(String, u32, u64, isize)>>> = OnceLock::new();
 
 fn ready() -> std::sync::MutexGuard<'static, Option<HashMap<String, Option<Arc<Px>>>>> {
     READY.lock().unwrap_or_else(|p| p.into_inner())
 }
 
-fn ask_thumb(path: &str, hwnd: HWND) {
+/// The key of a picture in the caches: the path and the size asked for.
+fn thumb_key(path: &str, px: u32) -> String {
+    format!("{path}\u{1}{px}")
+}
+
+fn ask_thumb(path: &str, px: u32, hwnd: HWND) {
     let tx = WORKER.get_or_init(|| {
-        let (tx, rx) = channel::<(String, u64, isize)>();
+        let (tx, rx) = channel::<(String, u32, u64, isize)>();
         let _ = std::thread::Builder::new().name("DomGlass.Thumbs".into()).spawn(move || {
             unsafe {
                 let _ = windows::Win32::System::Com::CoInitializeEx(None, windows::Win32::System::Com::COINIT_APARTMENTTHREADED);
             }
-            while let Ok((path, generation, hwnd)) = rx.recv() {
+            while let Ok((path, px, generation, hwnd)) = rx.recv() {
                 if generation != GEN.load(AtomicOrdering::Relaxed) {
                     continue;
                 }
-                let px = crate::icons::thumbnail(&path, THUMB_PX).map(Arc::new);
-                ready().get_or_insert_with(HashMap::new).insert(path, px);
+                let pic = crate::icons::thumbnail(&path, px).map(Arc::new);
+                ready().get_or_insert_with(HashMap::new).insert(thumb_key(&path, px), pic);
                 unsafe {
                     let _ = PostMessageW(Some(HWND(hwnd as *mut _)), WM_THUMB, WPARAM(0), LPARAM(0));
                 }
@@ -778,7 +847,7 @@ fn ask_thumb(path: &str, hwnd: HWND) {
         });
         Mutex::new(tx)
     });
-    let _ = tx.lock().unwrap_or_else(|p| p.into_inner()).send((path.to_string(), GEN.load(AtomicOrdering::Relaxed), hwnd.0 as isize));
+    let _ = tx.lock().unwrap_or_else(|p| p.into_inner()).send((path.to_string(), px, GEN.load(AtomicOrdering::Relaxed), hwnd.0 as isize));
 }
 
 fn new_folder_generation() {
@@ -797,9 +866,8 @@ enum How {
     Reload,
 }
 
-/// Everything but the window, so the drawing (a closure on the window) can borrow it whole.
-struct View {
-    hwnd: HWND,
+/// One folder on screen: its entries, selection, history, filter and scroll. A tab holds one, or two side by side (split).
+struct Pane {
     cur: String,
     all: Vec<Entry>,
     /// positions in `all` of what the filter shows, in order
@@ -812,18 +880,10 @@ struct View {
     typing: bool,
     /// F2: the entry (position in `all`) and its new name
     rename: Option<(usize, TextBox)>,
-    caret_on: bool,
-    high: Option<u16>,
-    status: Option<String>,
-    free: String,
-    places: Vec<Side>,
-    place_rects: Vec<(R, String)>,
-    crumb_rects: Vec<(R, String)>,
     col_rects: Vec<(R, SortKey)>,
-    geo: Geo,
-    icons: HashMap<(String, u32), Option<ID2D1Bitmap1>>,
-    thumbs: HashMap<String, Option<ID2D1Bitmap1>>,
-    asked: std::collections::HashSet<String>,
+    /// where the pane is drawn (set by the last paint): its column titles and its items
+    head: R,
+    body: R,
     /// representative file per extension for the type icons (one shell icon per type, not per file)
     reps: HashMap<String, String>,
     scroll: f32,
@@ -832,17 +892,118 @@ struct View {
     hover_a: Spring,
     fading: Option<usize>,
     fade_a: Spring,
+    /// -1..1: the folder's content slides in from that side while it fades in
+    slide: Spring,
+    last_click: (Instant, Option<usize>),
+    free: String,
+}
+
+impl Default for Pane {
+    fn default() -> Self {
+        Pane {
+            cur: String::new(),
+            all: Vec::new(),
+            view: Vec::new(),
+            sel: Sel::default(),
+            nav: Nav::default(),
+            mode: Mode::List,
+            sort: (SortKey::Name, true),
+            tb: TextBox::default(),
+            typing: false,
+            rename: None,
+            col_rects: Vec::new(),
+            head: R::default(),
+            body: R::default(),
+            reps: HashMap::new(),
+            scroll: 0.0,
+            target: 0.0,
+            hover: None,
+            hover_a: Spring::new(0.0, anim::SNAPPY),
+            fading: None,
+            fade_a: Spring::new(0.0, anim::SNAPPY),
+            slide: Spring::new(0.0, anim::SNAPPY),
+            last_click: (Instant::now(), None),
+            free: String::new(),
+        }
+    }
+}
+
+impl Pane {
+    /// One frame of its springs and scroll glide; true while something still moves.
+    fn step(&mut self, dt: f32) -> bool {
+        let mut moving = false;
+        for s in [&mut self.slide, &mut self.hover_a, &mut self.fade_a] {
+            moving |= s.step(dt);
+        }
+        if self.scroll != self.target {
+            self.scroll = ui::glide(self.scroll, self.target, dt);
+            moving = true;
+        }
+        if self.fade_a.pos <= 0.01 {
+            self.fading = None;
+        }
+        moving
+    }
+
+    /// The tab's title: the folder's name.
+    fn title(&self) -> String {
+        crumbs(&self.cur).last().map_or_else(|| "Arquivos".to_string(), |c| c.0.clone())
+    }
+}
+
+/// A tab: one pane, or two side by side. `focus` is the one the keyboard and the toolbar act on.
+struct Tab {
+    panes: Vec<Pane>,
+    focus: usize,
+}
+
+/// Everything but the window, so the drawing (a closure on the window) can borrow it whole. The focused pane of the active tab
+/// lives in `p` (so the code reaches its fields directly); its slot in `tabs` holds an empty stand-in until the focus moves.
+struct View {
+    hwnd: HWND,
+    p: Pane,
+    tabs: Vec<Tab>,
+    tab: usize,
+    caret_on: bool,
+    high: Option<u16>,
+    status: Option<String>,
+    places: Vec<Side>,
+    place_rects: Vec<(R, String)>,
+    crumb_rects: Vec<(R, String)>,
+    /// tab strip: (rect, tab) for the tab, (rect, tab) for its close cross
+    tab_rects: Vec<(R, usize)>,
+    tab_x_rects: Vec<(R, usize)>,
+    /// each pane's whole area in the active tab (clicks in the other one move the focus there)
+    pane_rects: Vec<R>,
+    geo: Geo,
+    icons: HashMap<(String, u32), Option<ID2D1Bitmap1>>,
+    thumbs: HashMap<String, Option<ID2D1Bitmap1>>,
+    asked: std::collections::HashSet<String>,
     pill_y: Spring,
     pill_h: Spring,
     pill_a: Spring,
-    /// -1..1: the folder's content slides in from that side while it fades in
-    slide: Spring,
     ql: Spring,
     ql_on: bool,
     ql_img: Option<(String, Option<(ID2D1Bitmap1, f32, f32)>)>,
+    /// the preview column at the right: on/off and its width (0..1, animated)
+    preview_on: bool,
+    preview_a: Spring,
+    preview: preview::Cache,
+    /// maximized: the window's rectangle before, to come back to
+    restore: Option<RECT>,
+    /// the left button went down on an item here (DIP): moving far enough from it starts a drag
+    press: Option<(f32, f32)>,
+    /// something is dragged over this place, which takes it
+    drop_hot: Option<R>,
     clock: Clock,
-    last_click: (Instant, Option<usize>),
     visible: bool,
+}
+
+impl View {
+    /// The pane at `(tab, slot)`: the live focused one, or the stored one.
+    fn pane(&self, tab: usize, slot: usize) -> &Pane {
+        if tab == self.tab && slot == self.tabs[tab].focus { &self.p } else { &self.tabs[tab].panes[slot] }
+    }
 }
 
 pub struct Explorer {
@@ -878,7 +1039,7 @@ pub fn toggle() {
         if e.v.visible && unsafe { GetForegroundWindow() } == e.v.hwnd {
             e.hide();
         } else {
-            let start = if e.v.cur.is_empty() { known(&windows::Win32::UI::Shell::FOLDERID_Profile).unwrap_or_else(|| "C:\\".into()) } else { e.v.cur.clone() };
+            let start = if e.v.p.cur.is_empty() { known(&windows::Win32::UI::Shell::FOLDERID_Profile).unwrap_or_else(|| "C:\\".into()) } else { e.v.p.cur.clone() };
             e.show_at(&start, None);
         }
     }
@@ -886,7 +1047,9 @@ pub fn toggle() {
 
 /// Screenshots without touching the mouse or the keyboard (debug builds only): the test instance is started with
 /// `DOMGLASS_EXPLORER_DEMO=<folder>|<step>` and `--open explorer` shows that state. Steps: `grid`, `ql` (Quick Look on the first
-/// picture), `slide` (the transition into the first subfolder, held at its middle), `menu` (the context menu of the first item).
+/// picture), `slide` (the transition into the first subfolder, held at its middle), `menu` (the context menu of the first item),
+/// `tabs` (three tabs), `split` (the folder and its parent side by side), `preview` (the preview column on a picture or a text),
+/// `max` (maximized), `all` (split, two tabs and the preview).
 #[cfg(debug_assertions)]
 fn demo(e: &mut Explorer) -> bool {
     let Ok(d) = std::env::var("DOMGLASS_EXPLORER_DEMO") else { return false };
@@ -896,20 +1059,52 @@ fn demo(e: &mut Explorer) -> bool {
         "grid" => e.set_mode(Mode::Grid),
         "ql" => {
             let v = &mut e.v;
-            if let Some(p) = v.view.iter().position(|&i| search::kind_of(&v.all[i].path, v.all[i].dir) == Kind::Image) {
-                v.sel.only(p);
+            if let Some(p) = v.p.view.iter().position(|&i| search::kind_of(&v.p.all[i].path, v.p.all[i].dir) == Kind::Image) {
+                v.p.sel.only(p);
                 e.toggle_ql();
             }
         }
         "slide" => {
-            if let Some(d) = e.v.all.iter().find(|x| x.dir).map(|x| x.path.clone()) {
+            if let Some(d) = e.v.p.all.iter().find(|x| x.dir).map(|x| x.path.clone()) {
                 e.go(&d, How::Go);
-                e.v.slide.snap(0.45);
-                e.v.slide.to(0.45);
+                e.v.p.slide.snap(0.45);
+                e.v.p.slide.to(0.45);
             }
         }
+        "tabs" => {
+            let d = known(&windows::Win32::UI::Shell::FOLDERID_Downloads).unwrap_or_else(|| "C:\\".into());
+            e.new_tab(&d);
+            e.new_tab("C:\\");
+            e.focus(1, 0);
+        }
+        "split" | "all" => {
+            e.toggle_split();
+            if let Some(p) = parent_of(dir) {
+                e.go(&p, How::Go);
+            }
+            if step == "all" {
+                let d = known(&windows::Win32::UI::Shell::FOLDERID_Downloads).unwrap_or_else(|| "C:\\".into());
+                e.new_tab(&d);
+                e.focus(0, 0);
+                e.toggle_preview();
+                e.v.preview_a.snap(1.0);
+                if let Some(p) = e.v.p.view.iter().position(|&i| !e.v.p.all[i].dir) {
+                    e.v.p.sel.only(p);
+                }
+            }
+        }
+        "preview" => {
+            e.toggle_preview();
+            e.v.preview_a.snap(1.0);
+            let v = &mut e.v.p;
+            let pick = v.view.iter().position(|&i| search::kind_of(&v.all[i].path, v.all[i].dir) == Kind::Image).or_else(|| v.view.iter().position(|&i| preview::is_text(&v.all[i].path)));
+            if let Some(p) = pick {
+                v.sel.only(p);
+            }
+        }
+        "max" => e.toggle_max(),
         "menu" => {
-            e.v.sel.only(0);
+            e.v.p.sel.only(0);
             e.paint();
             // inside the window, never where the pointer is (another monitor, maybe)
             let mut r = windows::Win32::Foundation::RECT::default();
@@ -922,6 +1117,150 @@ fn demo(e: &mut Explorer) -> bool {
     }
     e.paint();
     true
+}
+
+/// Runs `f` on the explorer when it is free (not in the middle of another of its messages).
+fn with(f: impl FnOnce(&mut Explorer)) {
+    if let Some(rc) = INSTANCE.with_borrow(|i| i.clone())
+        && let Ok(mut e) = rc.try_borrow_mut()
+    {
+        f(&mut e);
+    }
+}
+
+/// A pane that is not the live one reads its folder again, keeping what was selected.
+fn refresh(p: &mut Pane) {
+    let Ok(mut all) = list_dir(&p.cur) else { return };
+    let keep: Vec<String> = p.sel.set.iter().filter_map(|&i| p.view.get(i)).map(|&i| p.all[i].path.clone()).collect();
+    sort_entries(&mut all, p.sort.0, p.sort.1);
+    p.reps.clear();
+    for e in &all {
+        let ext = e.ext();
+        if !e.dir && !OWN_ICON.contains(&ext.as_str()) {
+            p.reps.entry(ext).or_insert_with(|| e.path.clone());
+        }
+    }
+    p.all = all;
+    p.view = filter_view(&p.all, &p.tb.text);
+    p.sel.clear();
+    for (pos, &i) in p.view.iter().enumerate() {
+        if keep.iter().any(|k| k == &p.all[i].path) {
+            p.sel.set.insert(pos);
+            p.sel.cur = Some(pos);
+            p.sel.anchor.get_or_insert(pos);
+        }
+    }
+    p.free = free_space(&p.cur);
+    p.scroll = p.scroll.min(max_scroll(p));
+    p.target = p.target.min(max_scroll(p));
+}
+
+// ------------------------------------------------------------------ dropping into the window
+
+/// The folder a drop at window point (DIP) goes into, and the rectangle to light up: a tab, a place in the sidebar, a folder
+/// item, or the pane's own folder.
+fn drop_target(e: &Explorer, x: f32, y: f32) -> Option<(String, R)> {
+    let v = &e.v;
+    if let Some(&(r, t)) = v.tab_rects.iter().find(|r| r.0.contains(x, y) && r.1 != usize::MAX) {
+        return Some((v.pane(t, v.tabs[t].focus).cur.clone(), r));
+    }
+    if let Some((r, p)) = v.place_rects.iter().find(|r| r.0.contains(x, y)) {
+        return Some((p.clone(), *r));
+    }
+    let slot = e.slot_at(x, y)?;
+    let pane = v.pane(v.tab, slot);
+    if pane.cur.is_empty() {
+        return None;
+    }
+    let b = pane.body;
+    if b.contains(x, y)
+        && let Some(pos) = item_at(pane.mode, pane.view.len(), b.w, x - b.x, y - b.y + pane.scroll)
+        && let Some(&i) = pane.view.get(pos)
+        && pane.all[i].dir
+    {
+        let (ix, iy) = item_pos(pane.mode, pos, b.w);
+        let (iw, ih) = item_size(pane.mode, b.w);
+        return Some((pane.all[i].path.clone(), R::new(b.x + ix, b.y + iy - pane.scroll, iw, ih)));
+    }
+    Some((pane.cur.clone(), v.pane_rects[slot].inset(3.0)))
+}
+
+fn screen_to_dip(e: &Explorer, pt: POINT) -> (f32, f32) {
+    let mut p = pt;
+    unsafe {
+        let _ = ScreenToClient(e.v.hwnd, &mut p);
+    }
+    (p.x as f32 / e.win.scale, p.y as f32 / e.win.scale)
+}
+
+use windows::Win32::System::Ole::{DROPEFFECT, DROPEFFECT_MOVE as OLE_MOVE, DROPEFFECT_NONE};
+
+fn drag_over(_: HWND, files: &[String], pt: POINT, keys: windows::Win32::System::SystemServices::MODIFIERKEYS_FLAGS) -> DROPEFFECT {
+    let mut out = DROPEFFECT_NONE;
+    with(|e| {
+        let (x, y) = screen_to_dip(e, pt);
+        let hit = drop_target(e, x, y);
+        // MK_CONTROL 0x8, MK_SHIFT 0x4
+        out = hit.as_ref().map_or(DROPEFFECT_NONE, |(dest, _)| shell::effect_for(files, dest, keys.0 & 0x8 != 0, keys.0 & 0x4 != 0));
+        let hot = hit.filter(|_| out != DROPEFFECT_NONE).map(|h| h.1);
+        if hot != e.v.drop_hot {
+            e.v.drop_hot = hot;
+            e.paint();
+        }
+    });
+    out
+}
+
+fn drag_left(_: HWND) {
+    with(|e| {
+        if e.v.drop_hot.take().is_some() {
+            e.paint();
+        }
+    });
+}
+
+fn dropped(hwnd: HWND, files: Vec<String>, pt: POINT, effect: DROPEFFECT) {
+    let mut dest = None;
+    with(|e| {
+        let (x, y) = screen_to_dip(e, pt);
+        dest = drop_target(e, x, y).map(|d| d.0);
+    });
+    let Some(dest) = dest else { return };
+    let moving = effect == OLE_MOVE;
+    // after the drag loop has let go of the source: the conflict question is a modal menu of its own
+    ui::defer(hwnd, move || when_free(move |e| {
+        e.transfer(files, &dest, moving);
+    }));
+}
+
+/// Win+E: the user's folder, in a new tab when the window is open (the Windows Explorer opens a new window each time).
+pub fn open_new() {
+    when_free(|e| {
+        let home = known(&windows::Win32::UI::Shell::FOLDERID_Profile).unwrap_or_else(|| "C:\\".into());
+        if e.v.visible {
+            e.new_tab(&home);
+            ui::force_foreground(e.v.hwnd);
+        } else {
+            e.show_at(&home, None);
+        }
+    });
+}
+
+/// `--open-folder <path>` (folders opening in DomGlass): the folder in the window, in a new tab when it is already open.
+pub fn open_folder(path: &str) {
+    let path = path.to_string();
+    when_free(move |e| e.show_at(&path, None));
+}
+
+/// Runs `f` on the window now, or (it is in a modal loop: a menu, a question) as soon as it is free: a folder sent by another app
+/// or a drop must not be lost because a menu was open.
+fn when_free(f: impl FnOnce(&mut Explorer) + 'static) {
+    let Some(rc) = instance() else { return };
+    let Ok(mut e) = rc.try_borrow_mut() else {
+        ui::later(move || when_free(f));
+        return;
+    };
+    f(&mut e);
 }
 
 /// Opens the window in `path` with `select` (a name in it) selected; the search's "Abrir local".
@@ -939,6 +1278,7 @@ pub fn close_all() {
             && let Ok(e) = rc.try_borrow()
         {
             crate::pop::cut(e.v.hwnd);
+            shell::revoke_drop(e.v.hwnd);
             rf_glass::detach(e.v.hwnd.0 as isize);
             ui::unregister_panel(e.v.hwnd);
             unsafe {
@@ -948,8 +1288,8 @@ pub fn close_all() {
     });
 }
 
-fn glass(scale: f32) -> GlassOptions {
-    GlassOptions { radius_px: Some(RADIUS * scale), cut_corners: true, ..GlassOptions::window(true) }
+fn glass(scale: f32, radius: f32) -> GlassOptions {
+    GlassOptions { radius_px: Some(radius * scale), cut_corners: radius > 0.0, ..GlassOptions::window(true) }
 }
 
 impl Explorer {
@@ -973,49 +1313,41 @@ impl Explorer {
         let win = Win::new(hwnd, 1.0)?;
         let v = View {
             hwnd,
-            cur: String::new(),
-            all: Vec::new(),
-            view: Vec::new(),
-            sel: Sel::default(),
-            nav: Nav::default(),
-            mode: Mode::List,
-            sort: (SortKey::Name, true),
-            tb: TextBox::default(),
-            typing: false,
-            rename: None,
+            p: Pane::default(),
+            tabs: vec![Tab { panes: vec![Pane::default()], focus: 0 }],
+            tab: 0,
             caret_on: true,
             high: None,
             status: None,
-            free: String::new(),
             places: Vec::new(),
             place_rects: Vec::new(),
             crumb_rects: Vec::new(),
-            col_rects: Vec::new(),
-            geo: geo(980.0, 620.0, Mode::List),
+            tab_rects: Vec::new(),
+            tab_x_rects: Vec::new(),
+            pane_rects: Vec::new(),
+            geo: geo(980.0, 620.0, 0.0),
             icons: HashMap::new(),
             thumbs: HashMap::new(),
             asked: Default::default(),
-            reps: HashMap::new(),
-            scroll: 0.0,
-            target: 0.0,
-            hover: None,
-            hover_a: Spring::new(0.0, anim::SNAPPY),
-            fading: None,
-            fade_a: Spring::new(0.0, anim::SNAPPY),
             pill_y: Spring::new(0.0, anim::SNAPPY),
             pill_h: Spring::new(SIDE_ROW, anim::SNAPPY),
             pill_a: Spring::new(0.0, anim::SNAPPY),
-            slide: Spring::new(0.0, anim::SNAPPY),
             ql: Spring::new(0.0, anim::SNAPPY),
             ql_on: false,
             ql_img: None,
+            preview_on: false,
+            preview_a: Spring::new(0.0, anim::SNAPPY),
+            preview: preview::Cache::default(),
+            restore: None,
+            press: None,
+            drop_hot: None,
             clock: Clock::new(),
-            last_click: (Instant::now(), None),
             visible: false,
         };
         let rc = Rc::new(RefCell::new(Explorer { win, v }));
+        shell::register_drop(hwnd, drag_over, dropped, drag_left);
         ui::register_panel(hwnd, rc.clone());
-        if !rf_glass::attach_with(hwnd.0 as isize, glass(1.0)) {
+        if !rf_glass::attach_with(hwnd.0 as isize, glass(1.0, RADIUS)) {
             log::warn!("explorer: rf-glass did not attach, the window has no glass");
         }
         Ok(rc)
@@ -1032,7 +1364,7 @@ impl Explorer {
             let (ww, wh) = (mon.work.right - mon.work.left, mon.work.bottom - mon.work.top);
             let w = ((lw as f32 * mon.scale) as i32).min(ww - 40);
             let h = ((lh as f32 * mon.scale) as i32).min(wh - 40);
-            rf_glass::set_options(self.v.hwnd.0 as isize, glass(mon.scale));
+            rf_glass::set_options(self.v.hwnd.0 as isize, glass(mon.scale, RADIUS));
             unsafe {
                 let _ = SetWindowPos(self.v.hwnd, Some(HWND_TOP), mon.work.left + (ww - w) / 2, mon.work.top + (wh - h) / 2, w, h, SWP_NOACTIVATE);
             }
@@ -1041,10 +1373,23 @@ impl Explorer {
         }
         let target = normalize(path);
         if first {
-            self.v.cur.clear(); // a fresh start: no "back" into the folder of the last time
-            self.v.nav = Nav::default();
+            // a fresh start: one tab, no "back" into the folders of the last time; the list or grid choice stays
+            let mode = self.v.p.mode;
+            self.v.p = Pane { mode, ..Pane::default() };
+            self.v.tabs = vec![Tab { panes: vec![Pane::default()], focus: 0 }];
+            self.v.tab = 0;
+            self.v.restore = None;
+        } else if !target.eq_ignore_ascii_case(&self.v.p.cur) {
+            // already open somewhere else: the folder comes in a tab of its own, like a second Explorer window would
+            self.new_tab(&target);
+            if let Some(name) = select {
+                self.select_name(name);
+            }
+            ui::force_foreground(self.v.hwnd);
+            self.paint();
+            return;
         }
-        if (target != self.v.cur || first) && !self.go(&target, How::Go) && self.v.cur.is_empty() {
+        if (target != self.v.p.cur || first) && !self.go(&target, How::Go) && self.v.p.cur.is_empty() {
             let home = known(&windows::Win32::UI::Shell::FOLDERID_Profile).unwrap_or_else(|| "C:\\".into());
             self.go(&home, How::Go);
         }
@@ -1058,10 +1403,13 @@ impl Explorer {
                 let _ = ShowWindow(self.v.hwnd, SW_SHOW);
                 SetTimer(Some(self.v.hwnd), T_CARET, 530, None);
             }
-            crate::pop::show(self.v.hwnd, &self.win.gfx.visual, &self.win.gfx.dcomp, glass(self.win.scale), crate::pop::DIALOG);
+            crate::pop::show(self.v.hwnd, &self.win.gfx.visual, &self.win.gfx.dcomp, glass(self.win.scale, self.v.radius()), crate::pop::DIALOG);
             rf_glass::shown(self.v.hwnd.0 as isize);
         }
-        ui::force_foreground(self.v.hwnd);
+        // the demo runs on the test monitor while Eduardo types on the other one: it must not take his keys
+        if !(cfg!(debug_assertions) && std::env::var_os("DOMGLASS_EXPLORER_DEMO").is_some()) {
+            ui::force_foreground(self.v.hwnd);
+        }
         self.paint();
     }
 
@@ -1072,7 +1420,7 @@ impl Explorer {
         self.v.visible = false;
         self.v.ql_on = false;
         self.v.ql.snap(0.0);
-        self.v.rename = None;
+        self.v.p.rename = None;
         unsafe {
             let _ = KillTimer(Some(self.v.hwnd), T_CARET);
         }
@@ -1084,7 +1432,179 @@ impl Explorer {
         self.v.asked.clear();
     }
 
+    // -------------------------------------------------------------- tabs, panes and the window's buttons
+
+    /// The live pane goes back to its slot (the slot's stand-in comes out); `unstash` is the reverse.
+    fn stash(&mut self) {
+        let v = &mut self.v;
+        let f = v.tabs[v.tab].focus;
+        std::mem::swap(&mut v.p, &mut v.tabs[v.tab].panes[f]);
+    }
+
+    fn unstash(&mut self) {
+        self.stash();
+    }
+
+    /// Moves the keyboard to pane `slot` of tab `tab`.
+    fn focus(&mut self, tab: usize, slot: usize) {
+        if tab >= self.v.tabs.len() || slot >= self.v.tabs[tab].panes.len() || (tab == self.v.tab && slot == self.v.tabs[tab].focus) {
+            return;
+        }
+        let other_tab = tab != self.v.tab;
+        self.commit_rename();
+        self.stash();
+        self.v.tab = tab;
+        self.v.tabs[tab].focus = slot;
+        self.unstash();
+        if self.v.ql_on {
+            self.toggle_ql();
+        }
+        self.after_focus(other_tab);
+    }
+
+    /// The window follows the focused pane: its title, the sidebar's pill, the preview.
+    fn after_focus(&mut self, slide: bool) {
+        let title = self.v.p.title();
+        unsafe {
+            let _ = SetWindowTextW(self.v.hwnd, &HSTRING::from(title));
+        }
+        if slide {
+            self.v.p.slide.snap(0.25);
+            self.v.p.slide.to(0.0);
+        }
+        self.aim_pill();
+        self.paint();
+    }
+
+    /// Ctrl+T, the "+" and the middle click: `path` in a new tab right after the active one.
+    fn new_tab(&mut self, path: &str) {
+        self.commit_rename();
+        let mode = self.v.p.mode;
+        self.stash();
+        let at = self.v.tab + 1;
+        self.v.tabs.insert(at, Tab { panes: vec![Pane { mode, ..Pane::default() }], focus: 0 });
+        self.v.tab = at;
+        self.unstash();
+        if !self.go(path, How::Go) {
+            let home = known(&windows::Win32::UI::Shell::FOLDERID_Profile).unwrap_or_else(|| "C:\\".into());
+            self.go(&home, How::Go);
+        }
+        self.after_focus(true);
+    }
+
+    /// Closes tab `t`; the last one closes the window.
+    fn close_tab(&mut self, t: usize) {
+        if self.v.tabs.len() <= 1 {
+            self.hide();
+            return;
+        }
+        self.commit_rename();
+        self.stash();
+        self.v.tabs.remove(t);
+        if self.v.tab > t || self.v.tab >= self.v.tabs.len() {
+            self.v.tab = self.v.tab.saturating_sub(1);
+        }
+        self.unstash();
+        self.after_focus(true);
+    }
+
+    fn cycle_tab(&mut self, d: i32) {
+        let n = self.v.tabs.len() as i32;
+        if n > 1 {
+            let t = (self.v.tab as i32 + d).rem_euclid(n) as usize;
+            let slot = self.v.tabs[t].focus;
+            self.focus(t, slot);
+        }
+    }
+
+    /// One pane or two side by side. Splitting opens the same folder on the right; unsplitting keeps the focused one.
+    fn toggle_split(&mut self) {
+        self.commit_rename();
+        let t = self.v.tab;
+        if self.v.tabs[t].panes.len() > 1 {
+            self.stash();
+            let keep = self.v.tabs[t].focus;
+            let pane = self.v.tabs[t].panes.swap_remove(keep);
+            self.v.tabs[t].panes = vec![pane];
+            self.v.tabs[t].focus = 0;
+            self.unstash();
+            self.after_focus(false);
+        } else {
+            let (cur, mode) = (self.v.p.cur.clone(), self.v.p.mode);
+            self.stash();
+            self.v.tabs[t].panes.push(Pane { mode, ..Pane::default() });
+            self.v.tabs[t].focus = 1;
+            self.unstash();
+            self.go(&cur, How::Go);
+            self.after_focus(true);
+        }
+    }
+
+    /// The other pane of a split tab, if any.
+    fn other_slot(&self) -> Option<usize> {
+        let t = &self.v.tabs[self.v.tab];
+        (t.panes.len() > 1).then_some(1 - t.focus)
+    }
+
+    fn toggle_preview(&mut self) {
+        self.v.preview_on = !self.v.preview_on;
+        self.v.preview_a.to(if self.v.preview_on { 1.0 } else { 0.0 });
+        self.animate();
+    }
+
+    fn minimize(&mut self) {
+        self.commit_rename();
+        unsafe {
+            let _ = ShowWindow(self.v.hwnd, SW_MINIMIZE);
+        }
+    }
+
+    /// Fills the monitor's work area (square corners), or goes back to where it was.
+    fn toggle_max(&mut self) {
+        let hwnd = self.v.hwnd;
+        match self.v.restore.take() {
+            Some(r) => unsafe {
+                rf_glass::set_options(hwnd.0 as isize, glass(self.win.scale, RADIUS));
+                let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
+            },
+            None => {
+                let Some(mon) = ui::monitor_of(hwnd) else { return };
+                let mut r = RECT::default();
+                unsafe {
+                    let _ = GetWindowRect(hwnd, &mut r);
+                }
+                self.v.restore = Some(r);
+                let mut w = mon.work;
+                // the shell does not always take the bar's strip out of the work area (seen with our tray host): never under the bar
+                let f = mon.full;
+                w.top = w.top.max(crate::logic::top_strip(crate::logic::Rect { l: f.left, t: f.top, r: f.right, b: f.bottom }, mon.scale).b);
+                unsafe {
+                    rf_glass::set_options(hwnd.0 as isize, glass(self.win.scale, 0.0));
+                    let _ = SetWindowPos(hwnd, None, w.left, w.top, w.right - w.left, w.bottom - w.top, SWP_NOZORDER | SWP_NOACTIVATE);
+                }
+            }
+        }
+        // SetWindowPos sent WM_SIZE while this panel was borrowed, so it never got here: take the new size by hand
+        self.fit_client();
+    }
+
+    /// The surface follows the client size and paints; then (the layout is new) the scroll stays inside the list.
+    fn fit_client(&mut self) {
+        let mut c = RECT::default();
+        unsafe {
+            let _ = GetClientRect(self.v.hwnd, &mut c);
+        }
+        self.win.resized(c.right - c.left, c.bottom - c.top);
+        self.paint();
+        let m = max_scroll(&self.v.p);
+        self.v.p.scroll = self.v.p.scroll.min(m);
+        self.v.p.target = self.v.p.target.min(m);
+    }
+
     fn save_layout(&self) {
+        if self.v.restore.is_some() {
+            return; // maximized: the size to keep is the one it comes back to
+        }
         let Some(mon) = ui::monitor_of(self.v.hwnd) else { return };
         let (w, h) = ((self.win.px.0 as f32 / self.win.scale) as f64, (self.win.px.1 as f32 / self.win.scale) as f64);
         if w < MIN_W as f64 {
@@ -1113,69 +1633,69 @@ impl Explorer {
             }
         };
         let v = &mut self.v;
-        let came_from = v.cur.clone();
+        let came_from = v.p.cur.clone();
         match how {
-            How::Go | How::Up => v.nav.went(&came_from),
-            How::Back => v.nav.went_back(&came_from),
-            How::Forward => v.nav.went_forward(&came_from),
+            How::Go | How::Up => v.p.nav.went(&came_from),
+            How::Back => v.p.nav.went_back(&came_from),
+            How::Forward => v.p.nav.went_forward(&came_from),
             How::Reload => {}
         }
-        let keep: Vec<String> = if how == How::Reload { v.sel.set.iter().filter_map(|&i| v.view.get(i)).map(|&i| v.all[i].path.clone()).collect() } else { Vec::new() };
+        let keep: Vec<String> = if how == How::Reload { v.p.sel.set.iter().filter_map(|&i| v.p.view.get(i)).map(|&i| v.p.all[i].path.clone()).collect() } else { Vec::new() };
         // the recent items read best newest first
         let recent = recent_dir().is_some_and(|r| r.eq_ignore_ascii_case(&path));
         if how != How::Reload {
             if recent {
-                v.sort = (SortKey::Date, false);
-            } else if v.sort == (SortKey::Date, false) && recent_dir().is_some_and(|r| r.eq_ignore_ascii_case(&came_from)) {
-                v.sort = (SortKey::Name, true);
+                v.p.sort = (SortKey::Date, false);
+            } else if v.p.sort == (SortKey::Date, false) && recent_dir().is_some_and(|r| r.eq_ignore_ascii_case(&came_from)) {
+                v.p.sort = (SortKey::Name, true);
             }
         }
-        sort_entries(&mut all, v.sort.0, v.sort.1);
-        v.reps.clear();
+        sort_entries(&mut all, v.p.sort.0, v.p.sort.1);
+        v.p.reps.clear();
         for e in &all {
             let ext = e.ext();
             if !e.dir && !OWN_ICON.contains(&ext.as_str()) {
-                v.reps.entry(ext).or_insert_with(|| e.path.clone());
+                v.p.reps.entry(ext).or_insert_with(|| e.path.clone());
             }
         }
-        v.all = all;
-        v.cur = path.clone();
-        v.rename = None;
+        v.p.all = all;
+        v.p.cur = path.clone();
+        v.p.rename = None;
         if how != How::Reload {
-            v.tb.clear();
-            v.typing = false;
-            v.scroll = 0.0;
-            v.target = 0.0;
-            v.hover = None;
-            v.fading = None;
+            v.p.tb.clear();
+            v.p.typing = false;
+            v.p.scroll = 0.0;
+            v.p.target = 0.0;
+            v.p.hover = None;
+            v.p.fading = None;
             new_folder_generation();
             v.thumbs.clear();
             v.asked.clear();
             // forward slides in from the right, back from the left
             let from = if matches!(how, How::Back | How::Up) { -1.0 } else { 1.0 };
             if v.visible {
-                v.slide.snap(from);
-                v.slide.to(0.0);
+                v.p.slide.snap(from);
+                v.p.slide.to(0.0);
                 self.animate();
             }
         }
         let v = &mut self.v;
-        v.view = filter_view(&v.all, &v.tb.text);
-        v.sel.clear();
+        v.p.view = filter_view(&v.p.all, &v.p.tb.text);
+        v.p.sel.clear();
         if how == How::Reload {
-            for (pos, &i) in v.view.iter().enumerate() {
-                if keep.iter().any(|k| k == &v.all[i].path) {
-                    v.sel.set.insert(pos);
-                    v.sel.cur = Some(pos);
-                    v.sel.anchor.get_or_insert(pos);
+            for (pos, &i) in v.p.view.iter().enumerate() {
+                if keep.iter().any(|k| k == &v.p.all[i].path) {
+                    v.p.sel.set.insert(pos);
+                    v.p.sel.cur = Some(pos);
+                    v.p.sel.anchor.get_or_insert(pos);
                 }
             }
-        } else if how == How::Up && let Some(pos) = v.view.iter().position(|&i| v.all[i].path.eq_ignore_ascii_case(&came_from)) {
-            v.sel.only(pos); // back up: the folder we came out of is selected
+        } else if how == How::Up && let Some(pos) = v.p.view.iter().position(|&i| v.p.all[i].path.eq_ignore_ascii_case(&came_from)) {
+            v.p.sel.only(pos); // back up: the folder we came out of is selected
             self.scroll_to_sel();
         }
         let v = &mut self.v;
-        v.free = free_space(&path);
+        v.p.free = free_space(&path);
         let title = crumbs(&path).last().map_or("Arquivos".to_string(), |c| c.0.clone());
         unsafe {
             let _ = SetWindowTextW(v.hwnd, &HSTRING::from(title));
@@ -1185,25 +1705,25 @@ impl Explorer {
     }
 
     fn up(&mut self) {
-        if let Some(p) = parent_of(&self.v.cur) {
+        if let Some(p) = parent_of(&self.v.p.cur) {
             self.go(&p, How::Up);
         }
     }
 
     fn back(&mut self) {
-        if let Some(p) = self.v.nav.back.last().cloned() {
+        if let Some(p) = self.v.p.nav.back.last().cloned() {
             self.go(&p, How::Back);
         }
     }
 
     fn forward(&mut self) {
-        if let Some(p) = self.v.nav.fwd.last().cloned() {
+        if let Some(p) = self.v.p.nav.fwd.last().cloned() {
             self.go(&p, How::Forward);
         }
     }
 
     fn reload(&mut self) {
-        let cur = self.v.cur.clone();
+        let cur = self.v.p.cur.clone();
         if !cur.is_empty() {
             self.go(&cur, How::Reload);
         }
@@ -1211,15 +1731,15 @@ impl Explorer {
 
     fn select_name(&mut self, name: &str) {
         let v = &mut self.v;
-        if let Some(pos) = v.view.iter().position(|&i| Path::new(&v.all[i].path).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))) {
-            v.sel.only(pos);
+        if let Some(pos) = v.p.view.iter().position(|&i| Path::new(&v.p.all[i].path).file_name().is_some_and(|n| n.to_string_lossy().eq_ignore_ascii_case(name))) {
+            v.p.sel.only(pos);
             self.scroll_to_sel();
         }
     }
 
     /// Opens the entry: a folder (or a shortcut to one) here, anything else with its app.
     fn open_entry(&mut self, i: usize) {
-        let Some(e) = self.v.all.get(i).cloned() else { return };
+        let Some(e) = self.v.p.all.get(i).cloned() else { return };
         if e.dir {
             self.go(&e.path, How::Go);
         } else if e.ext() == "lnk" && let Some(t) = lnk_target(&e.path).filter(|t| Path::new(t).is_dir()) {
@@ -1232,14 +1752,14 @@ impl Explorer {
     /// Enter / double click: the folder under the keyboard opens here; selected files open each with its app.
     fn open_selected(&mut self) {
         let v = &self.v;
-        let picked: Vec<usize> = v.sel.set.iter().filter_map(|&p| v.view.get(p).copied()).collect();
-        let Some(&first) = v.sel.cur.and_then(|c| v.view.get(c)).or(picked.first()) else { return };
-        if v.all[first].dir || picked.len() == 1 {
+        let picked: Vec<usize> = v.p.sel.set.iter().filter_map(|&p| v.p.view.get(p).copied()).collect();
+        let Some(&first) = v.p.sel.cur.and_then(|c| v.p.view.get(c)).or(picked.first()) else { return };
+        if v.p.all[first].dir || picked.len() == 1 {
             self.open_entry(first);
             return;
         }
         for i in picked {
-            if !self.v.all[i].dir {
+            if !self.v.p.all[i].dir {
                 self.open_entry(i);
             }
         }
@@ -1248,25 +1768,25 @@ impl Explorer {
     // -------------------------------------------------------------- selection and scrolling
 
     fn selected_paths(&self) -> Vec<String> {
-        self.v.sel.set.iter().filter_map(|&p| self.v.view.get(p)).map(|&i| self.v.all[i].path.clone()).collect()
+        self.v.p.sel.set.iter().filter_map(|&p| self.v.p.view.get(p)).map(|&i| self.v.p.all[i].path.clone()).collect()
     }
 
     fn scroll_to_sel(&mut self) {
         let v = &mut self.v;
-        let Some(c) = v.sel.cur else { return };
-        let bw = v.geo.body.w;
-        let (_, y) = item_pos(v.mode, c, bw);
-        let (_, h) = item_size(v.mode, bw);
-        let t = ui::keep_visible(v.target, v.geo.body.h, y, h).clamp(0.0, max_scroll(v));
-        v.target = t;
+        let Some(c) = v.p.sel.cur else { return };
+        let bw = v.p.body.w;
+        let (_, y) = item_pos(v.p.mode, c, bw);
+        let (_, h) = item_size(v.p.mode, bw);
+        let t = ui::keep_visible(v.p.target, v.p.body.h, y, h).clamp(0.0, max_scroll(&v.p));
+        v.p.target = t;
         self.animate();
     }
 
     fn move_by(&mut self, delta: i32) {
         let v = &mut self.v;
-        let step = if v.mode == Mode::Grid && delta.abs() == 1000 { grid_cols(v.geo.body.w) as i32 * delta.signum() } else { delta };
-        if let Some(t) = key_target(v.sel.cur, v.view.len(), step) {
-            v.sel.move_to(t, ui::key_down(ui::VK_SHIFT));
+        let step = if v.p.mode == Mode::Grid && delta.abs() == 1000 { grid_cols(v.p.body.w) as i32 * delta.signum() } else { delta };
+        if let Some(t) = key_target(v.p.sel.cur, v.p.view.len(), step) {
+            v.p.sel.move_to(t, ui::key_down(ui::VK_SHIFT));
             self.scroll_to_sel();
             self.ql_follow();
         }
@@ -1274,41 +1794,42 @@ impl Explorer {
 
     fn set_filter_text(&mut self) {
         let v = &mut self.v;
-        v.view = filter_view(&v.all, &v.tb.text);
-        v.sel.clear();
-        if !v.view.is_empty() && !v.tb.text.trim().is_empty() {
-            v.sel.only(0);
+        v.p.view = filter_view(&v.p.all, &v.p.tb.text);
+        v.p.sel.clear();
+        if !v.p.view.is_empty() && !v.p.tb.text.trim().is_empty() {
+            v.p.sel.only(0);
         }
-        v.scroll = 0.0;
-        v.target = 0.0;
+        v.p.scroll = 0.0;
+        v.p.target = 0.0;
         v.caret_on = true;
     }
 
     fn set_sort(&mut self, key: SortKey) {
         let v = &mut self.v;
-        v.sort = if v.sort.0 == key { (key, !v.sort.1) } else { (key, key == SortKey::Name || key == SortKey::Kind) };
+        v.p.sort = if v.p.sort.0 == key { (key, !v.p.sort.1) } else { (key, key == SortKey::Name || key == SortKey::Kind) };
         let keep: Vec<String> = self.selected_paths();
         let v = &mut self.v;
-        sort_entries(&mut v.all, v.sort.0, v.sort.1);
-        v.view = filter_view(&v.all, &v.tb.text);
-        v.sel.clear();
-        for (pos, &i) in v.view.iter().enumerate() {
-            if keep.contains(&v.all[i].path) {
-                v.sel.set.insert(pos);
-                v.sel.cur = Some(pos);
-                v.sel.anchor.get_or_insert(pos);
+        sort_entries(&mut v.p.all, v.p.sort.0, v.p.sort.1);
+        v.p.view = filter_view(&v.p.all, &v.p.tb.text);
+        v.p.sel.clear();
+        for (pos, &i) in v.p.view.iter().enumerate() {
+            if keep.contains(&v.p.all[i].path) {
+                v.p.sel.set.insert(pos);
+                v.p.sel.cur = Some(pos);
+                v.p.sel.anchor.get_or_insert(pos);
             }
         }
     }
 
     fn set_mode(&mut self, m: Mode) {
-        if self.v.mode != m {
-            self.v.mode = m;
-            self.v.slide.snap(0.35);
-            self.v.slide.to(0.0);
-            self.v.scroll = 0.0;
-            self.v.target = 0.0;
-            self.v.geo = geo(self.v.geo.side.right() + self.v.geo.body.w + 16.0, self.v.geo.foot_line + FOOT_H, m);
+        if self.v.p.mode != m {
+            self.v.p.mode = m;
+            self.v.p.slide.snap(0.35);
+            self.v.p.slide.to(0.0);
+            self.v.p.scroll = 0.0;
+            self.v.p.target = 0.0;
+            let (w, h) = (self.win.px.0 as f32 / self.win.scale, self.win.px.1 as f32 / self.win.scale);
+            self.v.layout(w, h);
             self.scroll_to_sel();
             self.animate();
         }
@@ -1326,9 +1847,9 @@ impl Explorer {
 
     fn start_rename(&mut self) {
         let v = &mut self.v;
-        let Some(i) = v.sel.cur.and_then(|c| v.view.get(c).copied()) else { return };
-        v.sel.only(v.sel.cur.unwrap_or(0));
-        let e = &v.all[i];
+        let Some(i) = v.p.sel.cur.and_then(|c| v.p.view.get(c).copied()) else { return };
+        v.p.sel.only(v.p.sel.cur.unwrap_or(0));
+        let e = &v.p.all[i];
         let mut tb = TextBox::default();
         // the whole name, the extension kept out of the way like the Explorer: the caret before it
         let file = Path::new(&e.path).file_name().map_or(e.name.clone(), |n| n.to_string_lossy().into_owned());
@@ -1336,14 +1857,14 @@ impl Explorer {
         if let Some(dot) = file.rfind('.').filter(|&d| d > 0 && !e.dir) {
             tb.caret = file[..dot].chars().count();
         }
-        v.rename = Some((i, tb));
+        v.p.rename = Some((i, tb));
         v.caret_on = true;
         self.scroll_to_sel();
     }
 
     fn commit_rename(&mut self) {
-        let Some((i, tb)) = self.v.rename.take() else { return };
-        let Some(e) = self.v.all.get(i).cloned() else { return };
+        let Some((i, tb)) = self.v.p.rename.take() else { return };
+        let Some(e) = self.v.p.all.get(i).cloned() else { return };
         let new = tb.text.trim().to_string();
         let old = Path::new(&e.path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         if new == old {
@@ -1376,12 +1897,12 @@ impl Explorer {
         // to the Recycle Bin only: FOF_WANTNUKEWARNING asks first when the bin cannot take it (it would be gone for good)
         match shell_op(self.v.hwnd, FO_DELETE, &paths, None, FOF_ALLOWUNDO | FOF_WANTNUKEWARNING) {
             Ok(true) => {
-                let next = self.v.sel.set.iter().next().copied();
+                let next = self.v.p.sel.set.iter().next().copied();
                 self.reload();
-                let n = self.v.view.len();
-                self.v.sel.clear();
+                let n = self.v.p.view.len();
+                self.v.p.sel.clear();
                 if let Some(p) = next.filter(|_| n > 0) {
-                    self.v.sel.only(p.min(n - 1));
+                    self.v.p.sel.only(p.min(n - 1));
                 }
                 self.say(&if paths.len() == 1 { "Movido para a Lixeira".to_string() } else { format!("{} itens movidos para a Lixeira", paths.len()) });
             }
@@ -1399,6 +1920,7 @@ impl Explorer {
             return;
         }
         if set_clipboard_files(self.v.hwnd, &paths, cut) {
+            ops::set_cut(if cut { &paths } else { &[] });
             let what = if paths.len() == 1 { "1 item".to_string() } else { format!("{} itens", paths.len()) };
             self.say(&format!("{what} {}", if cut { "recortado(s): Ctrl+V move para a pasta aberta" } else { "copiado(s)" }));
         } else {
@@ -1411,39 +1933,128 @@ impl Explorer {
             self.say("Nada para colar");
             return;
         };
-        let dest = self.v.cur.clone();
-        // moving into the folder the files are already in is nothing to do
-        if cut && files.iter().all(|f| parent_of(f).is_some_and(|p| p.eq_ignore_ascii_case(&dest))) {
-            return;
-        }
-        let (func, flags) = if cut { (FO_MOVE, FOF_ALLOWUNDO) } else { (FO_COPY, FOF_ALLOWUNDO | FOF_RENAMEONCOLLISION) };
-        let r = shell_op(self.v.hwnd, func, &files, Some(&dest), flags);
-        self.reload();
-        match r {
-            Ok(true) => {
-                if cut {
-                    unsafe {
-                        if OpenClipboard(Some(self.v.hwnd)).is_ok() {
-                            let _ = EmptyClipboard(); // moved: the files are not where the clipboard says any more
-                            let _ = CloseClipboard();
-                        }
-                    }
-                }
-                if let Some(n) = files.first().and_then(|f| Path::new(f).file_name()) {
-                    self.select_name(&n.to_string_lossy());
+        let dest = self.v.p.cur.clone();
+        if self.transfer(files, &dest, cut) && cut {
+            ops::set_cut(&[]);
+            unsafe {
+                if OpenClipboard(Some(self.v.hwnd)).is_ok() {
+                    let _ = EmptyClipboard(); // moved: the files are not where the clipboard says any more
+                    let _ = CloseClipboard();
                 }
             }
-            Ok(false) => {}
-            Err(code) => self.say(&format!("Não foi possível colar (erro {code:#x})")),
         }
     }
 
+    /// Copies or moves `files` into `dest` on the operations thread, asking first what to do with names already there. False when
+    /// nothing was queued (cancelled, or nothing to do).
+    fn transfer(&mut self, files: Vec<String>, dest: &str, moving: bool) -> bool {
+        // moving into the folder the files are already in is nothing to do
+        if moving && files.iter().all(|f| parent_of(f).is_some_and(|p| p.eq_ignore_ascii_case(dest))) {
+            return false;
+        }
+        let taken = ops::conflicts(&files, dest, |p| Path::new(p).exists());
+        let conflict = if taken.is_empty() {
+            ops::Conflict::KeepBoth
+        } else {
+            match self.ask_conflict(&taken) {
+                Some(c) => c,
+                None => return false,
+            }
+        };
+        let kind = if moving { ops::Kind::Move } else { ops::Kind::Copy };
+        ops::run(ops::Job { kind, sources: files, dest: dest.to_string(), conflict }, self.v.hwnd);
+        self.paint();
+        true
+    }
+
+    /// Names already in the destination: replace them, keep both (a "(2)" name) or skip them, asked once for the whole job.
+    fn ask_conflict(&mut self, taken: &[String]) -> Option<ops::Conflict> {
+        use crate::menu::{disabled, item, sep};
+        const REPLACE: usize = 1;
+        const BOTH: usize = 2;
+        const SKIP: usize = 3;
+        let head = if taken.len() == 1 { format!("\u{201C}{}\u{201D} já existe aqui", taken[0]) } else { format!("{} itens já existem aqui", taken.len()) };
+        let items = vec![
+            disabled(0, &head, None),
+            sep(),
+            item(REPLACE, "Substituir", Some(Icon::RotateCcw)),
+            item(BOTH, "Manter os dois", Some(Icon::Copy)),
+            item(SKIP, "Pular", Some(Icon::ArrowRight)),
+            sep(),
+            item(4, "Cancelar", Some(Icon::X)),
+        ];
+        let mut r = RECT::default();
+        unsafe {
+            let _ = GetWindowRect(self.v.hwnd, &mut r);
+        }
+        let at = (r.left + (r.right - r.left) / 2 - (120.0 * self.win.scale) as i32, r.top + (r.bottom - r.top) / 3);
+        match crate::menu::pick(at, crate::menu::Corner::TopLeft, items)? {
+            REPLACE => Some(ops::Conflict::Replace),
+            BOTH => Some(ops::Conflict::KeepBoth),
+            SKIP => Some(ops::Conflict::Skip),
+            _ => None,
+        }
+    }
+
+    /// The selection into a .zip next to it (named after the one item, or the folder).
+    fn compress(&mut self) {
+        let paths = self.selected_paths();
+        if paths.is_empty() {
+            return;
+        }
+        let dir = self.v.p.cur.clone();
+        let base = if paths.len() == 1 { Path::new(&paths[0]).file_stem().map_or("Arquivos".into(), |s| s.to_string_lossy().into_owned()) } else { self.v.p.title() };
+        let name = ops::keep_both_name(&format!("{base}.zip"), false, |n| Path::new(&dir).join(n).exists());
+        let zip = Path::new(&dir).join(name).to_string_lossy().into_owned();
+        ops::run(ops::Job { kind: ops::Kind::Zip(zip), sources: paths, dest: dir, conflict: ops::Conflict::KeepBoth }, self.v.hwnd);
+        self.paint();
+    }
+
+    /// Each selected archive into a folder named after it, next to it.
+    fn extract(&mut self) {
+        let dir = self.v.p.cur.clone();
+        for a in self.selected_paths().into_iter().filter(|p| ops::is_archive(p)) {
+            let into = ops::extract_dir(&a, |p| Path::new(p).exists());
+            ops::run(ops::Job { kind: ops::Kind::Extract(into), sources: vec![a], dest: dir.clone(), conflict: ops::Conflict::KeepBoth }, self.v.hwnd);
+        }
+        self.paint();
+    }
+
+    /// A job ended: the folders it touched reload, what arrived is selected, and the footer says how it went.
+    fn on_ops_done(&mut self) {
+        for d in ops::take_done() {
+            let here = d.dest.eq_ignore_ascii_case(&self.v.p.cur);
+            self.reload();
+            if here {
+                self.v.p.sel.clear();
+                for n in &d.names {
+                    if let Some(pos) = self.v.p.view.iter().position(|&i| Path::new(&self.v.p.all[i].path).file_name().is_some_and(|f| f.to_string_lossy().eq_ignore_ascii_case(n))) {
+                        self.v.p.sel.set.insert(pos);
+                        self.v.p.sel.cur = Some(pos);
+                        self.v.p.sel.anchor.get_or_insert(pos);
+                    }
+                }
+                self.scroll_to_sel();
+            }
+            // the other pane of a split tab may show the source or the destination
+            if let Some(o) = self.other_slot() {
+                let t = self.v.tab;
+                let q = &mut self.v.tabs[t].panes[o];
+                if !q.cur.is_empty() {
+                    refresh(q);
+                }
+            }
+            self.say(&d.message);
+        }
+        self.paint();
+    }
+
     fn new_folder(&mut self) {
-        let dir = self.v.cur.clone();
+        let dir = self.v.p.cur.clone();
         let name = unique_name("Nova pasta", |n| Path::new(&dir).join(n).exists());
         match std::fs::create_dir(Path::new(&dir).join(&name)) {
             Ok(()) => {
-                self.v.tb.clear();
+                self.v.p.tb.clear();
                 self.reload();
                 self.select_name(&name);
                 self.start_rename();
@@ -1454,7 +2065,7 @@ impl Explorer {
 
     fn copy_path(&mut self) {
         let paths = self.selected_paths();
-        let text = if paths.is_empty() { self.v.cur.clone() } else { paths.join("\r\n") };
+        let text = if paths.is_empty() { self.v.p.cur.clone() } else { paths.join("\r\n") };
         ui::set_clipboard(self.v.hwnd, &text);
         self.say("Caminho copiado");
     }
@@ -1463,7 +2074,7 @@ impl Explorer {
         let paths = self.selected_paths();
         match paths.first() {
             Some(p) => search::show_location(p),
-            None => search::open(&self.v.cur),
+            None => shell::open_in_windows_explorer(&self.v.p.cur),
         }
     }
 
@@ -1479,40 +2090,104 @@ impl Explorer {
         const TRASH: usize = 8;
         const PATH: usize = 9;
         const WINDOWS: usize = 10;
+        const TAB: usize = 11;
+        const OTHER: usize = 12;
+        const ZIP: usize = 13;
+        const UNZIP: usize = 14;
+        const MORE: usize = 15;
+        const TO_OTHER: usize = 16;
         let can_paste = unsafe { windows::Win32::System::DataExchange::IsClipboardFormatAvailable(CF_HDROP) }.is_ok();
         use crate::menu::{disabled, item, sep};
         let on = |id: usize, text: &str, icon: Icon, ok: bool| if ok { item(id, text, Some(icon)) } else { disabled(id, text, Some(icon)) };
-        let one = self.v.sel.set.len() == 1;
+        let one = self.v.p.sel.set.len() == 1;
+        let folder = one && self.v.p.sel.cur.and_then(|c| self.v.p.view.get(c)).and_then(|&i| self.folder_of(i)).is_some();
+        let archives = self.selected_paths().iter().any(|p| ops::is_archive(p));
+        let split = self.other_slot().is_some();
         let mut items = Vec::new();
         if on_item {
+            items.push(item(OPEN, "Abrir\tEnter", Some(Icon::FolderOpen)));
+            if folder {
+                items.push(item(TAB, "Abrir em nova aba\tClique do meio", Some(Icon::Plus)));
+                items.push(item(OTHER, if split { "Abrir no outro painel" } else { "Abrir ao lado" }, Some(Icon::Columns2)));
+            }
             items.extend([
-                item(OPEN, "Abrir\tEnter", Some(Icon::FolderOpen)),
                 on(LOOK, "Visualização rápida\tEspaço", Icon::Eye, one),
                 sep(),
                 on(RENAME, "Renomear\tF2", Icon::Pencil, one),
                 item(COPY, "Copiar\tCtrl+C", Some(Icon::Copy)),
                 item(CUT, "Recortar\tCtrl+X", Some(Icon::Scissors)),
                 on(PASTE, "Colar\tCtrl+V", Icon::ClipboardPaste, can_paste),
-                item(TRASH, "Mover para a Lixeira\tDelete", Some(Icon::Trash2)),
-                sep(),
             ]);
+            if split {
+                items.push(item(TO_OTHER, "Copiar para o outro painel", Some(Icon::ArrowRight)));
+            }
+            items.push(item(ZIP, "Compactar em ZIP", Some(Icon::Archive)));
+            if archives {
+                items.push(item(UNZIP, "Extrair aqui", Some(Icon::PackageOpen)));
+            }
+            items.extend([item(TRASH, "Mover para a Lixeira\tDelete", Some(Icon::Trash2)), sep()]);
         } else {
             items.extend([on(PASTE, "Colar\tCtrl+V", Icon::ClipboardPaste, can_paste), item(NEW, "Nova pasta\tCtrl+Shift+N", Some(Icon::FolderPlus)), sep()]);
         }
-        items.extend([item(PATH, "Copiar caminho", Some(Icon::Link)), item(WINDOWS, "Abrir no Explorer do Windows", Some(Icon::ExternalLink))]);
+        items.extend([
+            item(PATH, "Copiar caminho\tCtrl+Shift+C", Some(Icon::Link)),
+            item(WINDOWS, "Abrir no Explorer do Windows", Some(Icon::ExternalLink)),
+            item(MORE, "Mais opções do Windows", Some(Icon::Ellipsis)),
+        ]);
         let cmd = crate::menu::pick(at, crate::menu::Corner::TopLeft, items).unwrap_or(0);
         match cmd {
             OPEN => self.open_selected(),
+            TAB => {
+                if let Some(d) = self.v.p.sel.cur.and_then(|c| self.v.p.view.get(c)).and_then(|&i| self.folder_of(i)) {
+                    self.new_tab(&d);
+                }
+            }
+            OTHER => {
+                if let Some(d) = self.v.p.sel.cur.and_then(|c| self.v.p.view.get(c)).and_then(|&i| self.folder_of(i)) {
+                    self.open_in_other(&d);
+                }
+            }
             LOOK => self.toggle_ql(),
             RENAME => self.start_rename(),
             COPY => self.copy(false),
             CUT => self.copy(true),
             PASTE => self.paste(),
+            TO_OTHER => self.to_other_pane(false),
             NEW => self.new_folder(),
+            ZIP => self.compress(),
+            UNZIP => self.extract(),
             TRASH => self.trash(),
             PATH => self.copy_path(),
             WINDOWS => self.windows_explorer(),
+            MORE => {
+                let paths = self.selected_paths();
+                let targets = if paths.is_empty() { vec![self.v.p.cur.clone()] } else { paths };
+                shell::context_menu(self.v.hwnd, &targets, at);
+                self.reload();
+            }
             _ => {}
+        }
+    }
+
+    /// `dir` in the other pane (splitting the tab when it is not).
+    fn open_in_other(&mut self, dir: &str) {
+        if self.other_slot().is_none() {
+            self.toggle_split();
+        } else {
+            let (t, o) = (self.v.tab, self.other_slot().unwrap_or(0));
+            self.focus(t, o);
+        }
+        self.go(dir, How::Go);
+        self.paint();
+    }
+
+    /// F5 / F6 in a split tab (Total Commander's keys): the selection copied or moved into the other pane's folder.
+    fn to_other_pane(&mut self, moving: bool) {
+        let Some(o) = self.other_slot() else { return };
+        let dest = self.v.tabs[self.v.tab].panes[o].cur.clone();
+        let paths = self.selected_paths();
+        if !paths.is_empty() && !dest.is_empty() {
+            self.transfer(paths, &dest, moving);
         }
     }
 
@@ -1523,7 +2198,7 @@ impl Explorer {
             self.v.ql_on = false;
             self.v.ql.to(0.0);
         } else {
-            if self.v.sel.cur.is_none() {
+            if self.v.p.sel.cur.is_none() {
                 return;
             }
             self.v.ql_on = true;
@@ -1549,7 +2224,7 @@ impl Explorer {
         for s in &v.places {
             let h = side_h(s);
             if let Side::Place { path, .. } = s
-                && path.eq_ignore_ascii_case(&v.cur)
+                && path.eq_ignore_ascii_case(&v.p.cur)
                 && hit.is_none()
             {
                 hit = Some((y, h));
@@ -1582,16 +2257,17 @@ impl Explorer {
     fn frame(&mut self) {
         let v = &mut self.v;
         let dt = v.clock.tick().min(0.05);
-        let mut moving = false;
-        for s in [&mut v.pill_y, &mut v.pill_h, &mut v.pill_a, &mut v.slide, &mut v.hover_a, &mut v.fade_a, &mut v.ql] {
+        let mut moving = v.p.step(dt);
+        for s in [&mut v.pill_y, &mut v.pill_h, &mut v.pill_a, &mut v.ql, &mut v.preview_a] {
             moving |= s.step(dt);
         }
-        if v.scroll != v.target {
-            v.scroll = ui::glide(v.scroll, v.target, dt);
-            moving = true;
-        }
-        if v.fade_a.pos <= 0.01 {
-            v.fading = None;
+        // the other pane of a split tab glides too (a wheel over it scrolls it without taking the focus)
+        let t = v.tab;
+        let f = v.tabs[t].focus;
+        for (slot, q) in v.tabs[t].panes.iter_mut().enumerate() {
+            if slot != f {
+                moving |= q.step(dt);
+            }
         }
         if !moving {
             anim::frames_off_for(v.hwnd, ANIM);
@@ -1604,17 +2280,17 @@ impl Explorer {
 
     fn set_hover(&mut self, h: Option<usize>) {
         let v = &mut self.v;
-        if h == v.hover {
+        if h == v.p.hover {
             return;
         }
-        if v.hover.is_some() {
-            v.fading = v.hover;
-            v.fade_a.snap(v.hover_a.pos);
-            v.fade_a.to(0.0);
+        if v.p.hover.is_some() {
+            v.p.fading = v.p.hover;
+            v.p.fade_a.snap(v.p.hover_a.pos);
+            v.p.fade_a.to(0.0);
         }
-        v.hover = h;
-        v.hover_a.snap(0.0);
-        v.hover_a.to(1.0);
+        v.p.hover = h;
+        v.p.hover_a.snap(0.0);
+        v.p.hover_a.to(1.0);
         self.animate();
     }
 
@@ -1637,11 +2313,11 @@ impl Explorer {
 
     /// The item (position in the shown list) under a window point.
     fn item_under(&self, x: f32, y: f32) -> Option<usize> {
-        let b = self.v.geo.body;
+        let b = self.v.p.body;
         if !b.contains(x, y) {
             return None;
         }
-        item_at(self.v.mode, self.v.view.len(), b.w, x - b.x, y - b.y + self.v.scroll)
+        item_at(self.v.p.mode, self.v.p.view.len(), b.w, x - b.x, y - b.y + self.v.p.scroll)
     }
 
     fn hit_nc(&self, hwnd: HWND, lp: LPARAM) -> LRESULT {
@@ -1650,7 +2326,8 @@ impl Explorer {
             let _ = ScreenToClient(hwnd, &mut p);
         }
         let (w, h) = self.win.px;
-        let edge = (8.0 * self.win.scale) as i32;
+        // maximized: no edges to drag
+        let edge = if self.v.restore.is_some() { 0 } else { (8.0 * self.win.scale) as i32 };
         let (l, r, t, b) = (p.x < edge, p.x >= w - edge, p.y < edge, p.y >= h - edge);
         let code = match (l, r, t, b) {
             (true, _, true, _) => HTTOPLEFT,
@@ -1667,13 +2344,31 @@ impl Explorer {
                 let g = &self.v.geo;
                 let v = &self.v;
                 let busy = v.ql_on
-                    || [g.back, g.fwd, g.field, g.list_btn, g.grid_btn, g.close, g.head, g.body].iter().any(|r| r.contains(x, y))
+                    || [g.back, g.fwd, g.up, g.field, g.list_btn, g.grid_btn, g.split_btn, g.preview_btn, g.min, g.max, g.close, g.panes, g.preview, self.foot_x()]
+                        .iter()
+                        .any(|r| r.contains(x, y))
                     || v.place_rects.iter().any(|r| r.0.contains(x, y))
-                    || v.crumb_rects.iter().any(|r| r.0.contains(x, y));
+                    || v.crumb_rects.iter().any(|r| r.0.contains(x, y))
+                    || v.tab_rects.iter().any(|r| r.0.contains(x, y));
                 if busy { HTCLIENT } else { HTCAPTION }
             }
         };
         LRESULT(code as isize)
+    }
+
+    /// The footer's cancel cross while a file operation runs.
+    fn foot_x(&self) -> R {
+        if !ops::busy() {
+            return R::default();
+        }
+        let g = &self.v.geo;
+        let w = self.win.px.0 as f32 / self.win.scale;
+        R::new(w - 20.0 - 26.0, g.foot_line + (FOOT_H - 26.0) / 2.0, 26.0, 26.0)
+    }
+
+    /// The pane slot of the active tab under a window point.
+    fn slot_at(&self, x: f32, y: f32) -> Option<usize> {
+        self.v.pane_rects.iter().position(|r| r.contains(x, y))
     }
 
     // -------------------------------------------------------------- input
@@ -1685,51 +2380,90 @@ impl Explorer {
             return;
         }
         let g = self.v.geo;
-        if self.v.rename.is_some() {
+        if self.v.p.rename.is_some() {
             self.commit_rename();
         }
-        if let Some(p) = self.v.place_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1.clone()) {
-            self.go(&p, How::Go);
+        // a click in the other pane of a split tab moves the focus there first, then counts as a click there
+        if let Some(slot) = self.slot_at(x, y)
+            && slot != self.v.tabs[self.v.tab].focus
+        {
+            let t = self.v.tab;
+            self.focus(t, slot);
+        }
+        if let Some(t) = self.v.tab_x_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1) {
+            self.close_tab(t);
+            return;
+        } else if let Some(t) = self.v.tab_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1) {
+            if t == usize::MAX {
+                let cur = self.v.p.cur.clone();
+                self.new_tab(&cur);
+            } else {
+                let slot = self.v.tabs[t].focus;
+                self.focus(t, slot);
+            }
+        } else if g.min.contains(x, y) {
+            self.minimize();
+            return;
+        } else if g.max.contains(x, y) {
+            self.toggle_max();
+        } else if g.close.contains(x, y) {
+            self.hide();
+            return;
+        } else if self.foot_x().contains(x, y) {
+            ops::cancel();
+        } else if let Some(p) = self.v.place_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1.clone()) {
+            if ctrl {
+                self.new_tab(&p);
+            } else {
+                self.go(&p, How::Go);
+            }
         } else if let Some(p) = self.v.crumb_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1.clone()) {
-            if !p.eq_ignore_ascii_case(&self.v.cur) {
-                let up = self.v.cur.to_lowercase().starts_with(&p.to_lowercase());
+            if !p.eq_ignore_ascii_case(&self.v.p.cur) {
+                let up = self.v.p.cur.to_lowercase().starts_with(&p.to_lowercase());
                 self.go(&p, if up { How::Up } else { How::Go });
             }
         } else if g.back.contains(x, y) {
             self.back();
         } else if g.fwd.contains(x, y) {
             self.forward();
+        } else if g.up.contains(x, y) {
+            self.up();
         } else if g.field.contains(x, y) {
-            self.v.typing = true;
+            self.v.p.typing = true;
             self.v.caret_on = true;
         } else if g.list_btn.contains(x, y) {
             self.set_mode(Mode::List);
         } else if g.grid_btn.contains(x, y) {
             self.set_mode(Mode::Grid);
-        } else if g.close.contains(x, y) {
-            self.hide();
-            return;
-        } else if let Some(k) = self.v.col_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1) {
+        } else if g.split_btn.contains(x, y) {
+            self.toggle_split();
+        } else if g.preview_btn.contains(x, y) {
+            self.toggle_preview();
+        } else if let Some(k) = self.v.p.col_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1) {
             self.set_sort(k);
-        } else if g.body.contains(x, y) {
-            self.v.typing = false;
+        } else if self.v.p.body.contains(x, y) {
+            self.v.p.typing = false;
             match self.item_under(x, y) {
                 Some(i) => {
                     let now = Instant::now();
-                    let double = self.v.last_click.1 == Some(i) && now.duration_since(self.v.last_click.0) < Duration::from_millis(unsafe { GetDoubleClickTime() } as u64) && !ctrl && !shift;
-                    self.v.last_click = (now, Some(i));
+                    let double = self.v.p.last_click.1 == Some(i) && now.duration_since(self.v.p.last_click.0) < Duration::from_millis(unsafe { GetDoubleClickTime() } as u64) && !ctrl && !shift;
+                    self.v.p.last_click = (now, Some(i));
                     if double {
-                        self.v.last_click.1 = None;
-                        self.v.sel.only(i);
+                        self.v.p.last_click.1 = None;
+                        self.v.p.sel.only(i);
                         self.open_selected();
                     } else {
-                        self.v.sel.click(i, ctrl, shift);
+                        if !self.v.p.sel.set.contains(&i) || ctrl || shift {
+                            self.v.p.sel.click(i, ctrl, shift);
+                        }
                         self.ql_follow();
+                        // pressed on an item: a drag may start from here (see WM_MOUSEMOVE)
+                        self.v.press = Some((x, y));
                     }
                 }
                 None => {
                     if !ctrl && !shift {
-                        self.v.sel.clear();
+                        self.v.p.sel.clear();
                     }
                 }
             }
@@ -1737,23 +2471,109 @@ impl Explorer {
         self.paint();
     }
 
+    /// The button came up where it went down: a plain click on a selected item leaves only that one selected (the press kept the
+    /// group for a drag).
+    fn release(&mut self, x: f32, y: f32) {
+        if self.v.press.take().is_some()
+            && !ui::key_down(ui::VK_CONTROL)
+            && !ui::key_down(ui::VK_SHIFT)
+            && let Some(i) = self.item_under(x, y)
+            && self.v.p.sel.set.len() > 1
+        {
+            self.v.p.sel.only(i);
+            self.paint();
+        }
+    }
+
     fn right_click(&mut self, x: f32, y: f32) {
-        if self.v.ql_on || !self.v.geo.body.contains(x, y) {
+        if self.v.ql_on {
+            return;
+        }
+        if let Some(slot) = self.slot_at(x, y)
+            && slot != self.v.tabs[self.v.tab].focus
+        {
+            let t = self.v.tab;
+            self.focus(t, slot);
+        }
+        if let Some(t) = self.v.tab_rects.iter().find(|r| r.0.contains(x, y) && r.1 != usize::MAX).map(|r| r.1) {
+            self.tab_menu(t);
+            return;
+        }
+        if !self.v.p.body.contains(x, y) {
             return;
         }
         self.commit_rename();
         let on = self.item_under(x, y);
         if let Some(i) = on
-            && !self.v.sel.set.contains(&i)
+            && !self.v.p.sel.set.contains(&i)
         {
-            self.v.sel.only(i);
+            self.v.p.sel.only(i);
         }
         if on.is_none() {
-            self.v.sel.clear();
+            self.v.p.sel.clear();
         }
         self.paint();
         let p = ui::cursor();
         self.context_menu(on.is_some(), (p.x, p.y));
+        self.paint();
+    }
+
+    /// The middle button on a folder: it opens in a new tab (the browser's habit, and the Explorer's since tabs came).
+    fn middle_click(&mut self, x: f32, y: f32) {
+        if let Some(t) = self.v.tab_rects.iter().find(|r| r.0.contains(x, y) && r.1 != usize::MAX).map(|r| r.1) {
+            self.close_tab(t);
+            return;
+        }
+        if let Some(p) = self.v.place_rects.iter().find(|r| r.0.contains(x, y)).map(|r| r.1.clone()) {
+            self.new_tab(&p);
+            return;
+        }
+        let Some(pos) = self.item_under(x, y) else { return };
+        let Some(&i) = self.v.p.view.get(pos) else { return };
+        if let Some(dir) = self.folder_of(i) {
+            self.new_tab(&dir);
+        }
+    }
+
+    /// The folder an entry opens: itself, or where a shortcut to a folder points.
+    fn folder_of(&self, i: usize) -> Option<String> {
+        let e = self.v.p.all.get(i)?;
+        if e.dir {
+            return Some(e.path.clone());
+        }
+        (e.ext() == "lnk").then(|| lnk_target(&e.path)).flatten().filter(|t| Path::new(t).is_dir())
+    }
+
+    fn tab_menu(&mut self, t: usize) {
+        use crate::menu::{item, sep};
+        const DUP: usize = 1;
+        const CLOSE: usize = 2;
+        const OTHERS: usize = 3;
+        let mut items = vec![item(DUP, "Duplicar aba", Some(Icon::Copy)), sep(), item(CLOSE, "Fechar aba\tCtrl+W", Some(Icon::X))];
+        if self.v.tabs.len() > 1 {
+            items.push(item(OTHERS, "Fechar as outras abas", Some(Icon::X)));
+        }
+        let p = ui::cursor();
+        match crate::menu::pick((p.x, p.y), crate::menu::Corner::TopLeft, items).unwrap_or(0) {
+            DUP => {
+                let slot = self.v.tabs[t].focus;
+                self.focus(t, slot);
+                let cur = self.v.p.cur.clone();
+                self.new_tab(&cur);
+            }
+            CLOSE => self.close_tab(t),
+            OTHERS => {
+                let slot = self.v.tabs[t].focus;
+                self.focus(t, slot);
+                self.stash();
+                let keep = self.v.tabs.remove(t);
+                self.v.tabs = vec![keep];
+                self.v.tab = 0;
+                self.unstash();
+                self.after_focus(false);
+            }
+            _ => {}
+        }
         self.paint();
     }
 
@@ -1762,14 +2582,14 @@ impl Explorer {
         if ui::key_down(ui::VK_CONTROL) && !ui::key_down(0x12) {
             return;
         }
-        if let Some((_, tb)) = self.v.rename.as_mut() {
+        if let Some((_, tb)) = self.v.p.rename.as_mut() {
             tb.insert(ch);
             self.v.caret_on = true;
-        } else if ch == " " && !self.v.typing {
+        } else if ch == " " && !self.v.p.typing {
             self.toggle_ql();
-        } else if self.v.typing || ch.chars().all(|c| !c.is_control()) {
-            if self.v.tb.insert(ch) {
-                self.v.typing = true;
+        } else if self.v.p.typing || ch.chars().all(|c| !c.is_control()) {
+            if self.v.p.tb.insert(ch) {
+                self.v.p.typing = true;
                 if self.v.ql_on {
                     self.toggle_ql();
                 }
@@ -1784,10 +2604,10 @@ impl Explorer {
         let (ctrl, shift, alt) = (ui::key_down(ui::VK_CONTROL), ui::key_down(ui::VK_SHIFT), ui::key_down(VK_MENU.0));
         let k = VIRTUAL_KEY(vk);
         // renaming: the keys edit the name
-        if let Some((_, tb)) = self.v.rename.as_mut() {
+        if let Some((_, tb)) = self.v.p.rename.as_mut() {
             match k {
                 VK_RETURN => self.commit_rename(),
-                VK_ESCAPE => self.v.rename = None,
+                VK_ESCAPE => self.v.p.rename = None,
                 VK_BACK => {
                     tb.backspace();
                 }
@@ -1810,7 +2630,7 @@ impl Explorer {
             self.paint();
             return true;
         }
-        let typing = self.v.typing;
+        let typing = self.v.p.typing;
         match k {
             VK_LEFT if alt => self.back(),
             VK_RIGHT if alt => self.forward(),
@@ -1818,35 +2638,35 @@ impl Explorer {
             VK_ESCAPE => {
                 if self.v.ql_on {
                     self.toggle_ql();
-                } else if !self.v.tb.text.is_empty() || typing {
-                    self.v.tb.clear();
-                    self.v.typing = false;
+                } else if !self.v.p.tb.text.is_empty() || typing {
+                    self.v.p.tb.clear();
+                    self.v.p.typing = false;
                     self.set_filter_text();
                 } else {
-                    self.v.sel.clear();
+                    self.v.p.sel.clear();
                 }
             }
-            VK_BACK if typing && !self.v.tb.text.is_empty() => {
-                if self.v.tb.backspace() {
+            VK_BACK if typing && !self.v.p.tb.text.is_empty() => {
+                if self.v.p.tb.backspace() {
                     self.set_filter_text();
                 }
             }
             VK_BACK => self.up(),
             VK_DELETE if typing => {
-                if self.v.tb.delete() {
+                if self.v.p.tb.delete() {
                     self.set_filter_text();
                 }
             }
-            VK_LEFT if typing => self.v.tb.left(),
-            VK_RIGHT if typing => self.v.tb.right(),
-            VK_HOME if typing => self.v.tb.home(),
-            VK_END if typing => self.v.tb.end(),
-            VK_UP => self.move_by(if self.v.mode == Mode::Grid { -1000 } else { -1 }),
-            VK_DOWN => self.move_by(if self.v.mode == Mode::Grid { 1000 } else { 1 }),
-            VK_LEFT if self.v.mode == Mode::Grid => self.move_by(-1),
-            VK_RIGHT if self.v.mode == Mode::Grid => self.move_by(1),
-            VK_PRIOR => self.move_by(-((self.v.geo.body.h / item_size(self.v.mode, self.v.geo.body.w).1) as i32).max(1) * if self.v.mode == Mode::Grid { grid_cols(self.v.geo.body.w) as i32 } else { 1 }),
-            VK_NEXT => self.move_by(((self.v.geo.body.h / item_size(self.v.mode, self.v.geo.body.w).1) as i32).max(1) * if self.v.mode == Mode::Grid { grid_cols(self.v.geo.body.w) as i32 } else { 1 }),
+            VK_LEFT if typing => self.v.p.tb.left(),
+            VK_RIGHT if typing => self.v.p.tb.right(),
+            VK_HOME if typing => self.v.p.tb.home(),
+            VK_END if typing => self.v.p.tb.end(),
+            VK_UP => self.move_by(if self.v.p.mode == Mode::Grid { -1000 } else { -1 }),
+            VK_DOWN => self.move_by(if self.v.p.mode == Mode::Grid { 1000 } else { 1 }),
+            VK_LEFT if self.v.p.mode == Mode::Grid => self.move_by(-1),
+            VK_RIGHT if self.v.p.mode == Mode::Grid => self.move_by(1),
+            VK_PRIOR => self.move_by(-((self.v.p.body.h / item_size(self.v.p.mode, self.v.p.body.w).1) as i32).max(1) * if self.v.p.mode == Mode::Grid { grid_cols(self.v.p.body.w) as i32 } else { 1 }),
+            VK_NEXT => self.move_by(((self.v.p.body.h / item_size(self.v.p.mode, self.v.p.body.w).1) as i32).max(1) * if self.v.p.mode == Mode::Grid { grid_cols(self.v.p.body.w) as i32 } else { 1 }),
             VK_HOME => self.move_by(-1_000_000),
             VK_END => self.move_by(1_000_000),
             VK_RETURN => {
@@ -1859,20 +2679,20 @@ impl Explorer {
             VK_F5 => self.reload(),
             VK_DELETE => self.trash(),
             VK_F if ctrl => {
-                self.v.typing = true;
+                self.v.p.typing = true;
                 self.v.caret_on = true;
             }
-            VK_A if ctrl && typing => self.v.tb.select_all(),
+            VK_A if ctrl && typing => self.v.p.tb.select_all(),
             VK_A if ctrl => {
-                let n = self.v.view.len();
-                self.v.sel.all(n);
+                let n = self.v.p.view.len();
+                self.v.p.sel.all(n);
             }
             VK_C if ctrl && shift => self.copy_path(),
             VK_C if ctrl => self.copy(false),
             VK_X if ctrl => self.copy(true),
             VK_V if ctrl && typing => {
                 if let Some(t) = ui::get_clipboard(self.v.hwnd)
-                    && self.v.tb.insert(t.lines().next().unwrap_or(""))
+                    && self.v.p.tb.insert(t.lines().next().unwrap_or(""))
                 {
                     self.set_filter_text();
                 }
@@ -1882,9 +2702,21 @@ impl Explorer {
             VK_1 if ctrl => self.set_mode(Mode::List),
             VK_2 if ctrl => self.set_mode(Mode::Grid),
             VK_W if ctrl => {
-                self.hide();
+                let t = self.v.tab;
+                self.close_tab(t);
                 return true;
             }
+            VK_T if ctrl => {
+                let cur = self.v.p.cur.clone();
+                self.new_tab(&cur);
+            }
+            VK_TAB if ctrl => self.cycle_tab(if shift { -1 } else { 1 }),
+            VK_TAB | VK_F6 if !typing && self.other_slot().is_some() => {
+                let (t, o) = (self.v.tab, self.other_slot().unwrap_or(0));
+                self.focus(t, o);
+            }
+            VK_P if alt => self.toggle_preview(),
+            VK_S if ctrl && shift => self.toggle_split(),
             _ => return false,
         }
         self.paint();
@@ -1892,8 +2724,8 @@ impl Explorer {
     }
 }
 
-fn max_scroll(v: &View) -> f32 {
-    (content_h(v.mode, v.view.len(), v.geo.body.w) + 8.0 - v.geo.body.h).max(0.0)
+fn max_scroll(p: &Pane) -> f32 {
+    (content_h(p.mode, p.view.len(), p.body.w) + 8.0 - p.body.h).max(0.0)
 }
 
 fn free_space(path: &str) -> String {
@@ -1920,69 +2752,275 @@ fn plain_error(e: &std::io::Error) -> String {
 
 // ------------------------------------------------------------------ painting
 
-impl View {
-    /// The shell icon for an entry: a type's icon is asked once per type (any file of it), apps and shortcuts have their own.
-    fn icon_name(&self, e: &Entry) -> String {
-        if e.dir {
-            let special = self.places.iter().any(|s| matches!(s, Side::Place { path, .. } if path.eq_ignore_ascii_case(&e.path)));
-            return if special { e.path.clone() } else { std::env::temp_dir().to_string_lossy().into_owned() };
-        }
-        let ext = e.ext();
-        if OWN_ICON.contains(&ext.as_str()) {
-            return e.path.clone();
-        }
-        self.reps.get(&ext).cloned().unwrap_or_else(|| e.path.clone())
+/// The shell icon for an entry: a type's icon is asked once per type (any file of it), apps and shortcuts have their own.
+fn icon_name(places: &[Side], reps: &HashMap<String, String>, e: &Entry) -> String {
+    if e.dir {
+        let special = places.iter().any(|s| matches!(s, Side::Place { path, .. } if path.eq_ignore_ascii_case(&e.path)));
+        return if special { e.path.clone() } else { std::env::temp_dir().to_string_lossy().into_owned() };
     }
+    let ext = e.ext();
+    if OWN_ICON.contains(&ext.as_str()) {
+        return e.path.clone();
+    }
+    reps.get(&ext).cloned().unwrap_or_else(|| e.path.clone())
+}
 
-    fn thumb(&mut self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, path: &str) -> Option<ID2D1Bitmap1> {
-        if let Some(b) = self.thumbs.get(path) {
+/// What drawing a pane needs from the window: the caches and the places (for the special folders' icons).
+struct Kit<'a> {
+    hwnd: HWND,
+    places: &'a [Side],
+    icons: &'a mut HashMap<(String, u32), Option<ID2D1Bitmap1>>,
+    thumbs: &'a mut HashMap<String, Option<ID2D1Bitmap1>>,
+    asked: &'a mut std::collections::HashSet<String>,
+    caret_on: bool,
+}
+
+impl Kit<'_> {
+    /// The picture of `path` at `px` from the worker, asking for it the first time.
+    fn thumb(&mut self, dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, path: &str, px: u32) -> Option<ID2D1Bitmap1> {
+        let key = thumb_key(path, px);
+        if let Some(b) = self.thumbs.get(&key) {
             return b.clone();
         }
-        let got = ready().as_ref().and_then(|m| m.get(path).cloned());
+        let got = ready().as_ref().and_then(|m| m.get(&key).cloned());
         match got {
-            Some(px) => {
-                let b = px.and_then(|p| ui::px_bitmap(dc, &p));
-                self.thumbs.insert(path.to_string(), b.clone());
+            Some(found) => {
+                let b = found.and_then(|p| ui::px_bitmap(dc, &p));
+                self.thumbs.insert(key, b.clone());
                 b
             }
             None => {
-                if self.asked.insert(path.to_string()) {
-                    ask_thumb(path, self.hwnd);
+                if self.asked.insert(key) {
+                    ask_thumb(path, px, self.hwnd);
                 }
                 None
             }
         }
     }
+}
+
+fn row_back(p: &Pane, c: &Canvas, pos: usize, r: R, radius: f32, focused: bool) {
+    if p.sel.set.contains(&pos) {
+        c.round(r, radius, if focused { white(0x2A) } else { white(0x18) });
+    } else {
+        let a = if p.hover == Some(pos) {
+            p.hover_a.pos
+        } else if p.fading == Some(pos) {
+            p.fade_a.pos
+        } else {
+            0.0
+        };
+        if a > 0.01 {
+            c.round(r, radius, white((0x14 as f32 * a.clamp(0.0, 1.0)) as u32));
+        }
+    }
+}
+
+fn draw_empty(p: &Pane, c: &Canvas, b: R) {
+    let t = if p.tb.text.trim().is_empty() { "Pasta vazia".to_string() } else { format!("Nada aqui com \u{201C}{}\u{201D}", p.tb.text.trim()) };
+    c.text(&t, Style::new(15.0, Weight::Normal, Align::Center), R::new(b.x, b.y + b.h / 2.0 - 40.0, b.w, 30.0), white(0x80));
+}
+
+fn draw_scroll_bar(p: &Pane, c: &Canvas, b: R, total: f32) {
+    if total > b.h && b.h > 0.0 {
+        let th = (b.h * b.h / total).max(24.0);
+        let ty = b.y + (b.h - th) * (p.scroll / (total + 8.0 - b.h).max(1.0)).clamp(0.0, 1.0);
+        c.round(R::new(b.right() - 4.0, ty, 3.0, th), 1.5, white(0x40));
+    }
+}
+
+/// One pane in `area`: its title row when the tab is split, then the folder (sliding and fading in when it changes).
+fn draw_pane(c: &Canvas, k: &mut Kit, p: &mut Pane, area: R, labeled: bool, focused: bool) {
+    let (label, head, body) = pane_parts(area, p.mode, labeled);
+    p.head = head;
+    p.body = body;
+    if labeled {
+        let ink = if focused { 0xFFFF_FFFF } else { white(0x99) };
+        c.icon(Icon::Folder, Style::icons(13.0, Align::Center), R::new(label.x + 12.0, label.y, 18.0, label.h), ink);
+        c.text(&p.title(), Style::new(12.5, Weight::Semi, Align::Left), R::new(label.x + 34.0, label.y, label.w - 44.0, label.h), ink);
+        c.fill(R::new(label.x, label.bottom() - 1.0, label.w, 1.0), white(0x14));
+        if focused {
+            c.round(R::new(label.x + 10.0, label.bottom() - 2.0, label.w - 20.0, 2.0), 1.0, 0xFF7C_5CFF);
+        }
+    }
+    let s = p.slide.pos;
+    let dx = s * 36.0;
+    let alpha = (1.0 - s.abs()).clamp(0.0, 1.0);
+    // the bottom edge dissolves while there is more below (the column titles at the top stay crisp)
+    let below = (max_scroll(p) - p.scroll).clamp(0.0, 28.0);
+    let layered = c.fade_clip(R::new(area.x, label.bottom(), area.w, area.bottom() - label.bottom()), 0.0, below);
+    c.fade(alpha);
+    match p.mode {
+        Mode::List => draw_list(c, k, p, dx, focused),
+        Mode::Grid => draw_grid(c, k, p, dx, focused),
+    }
+    c.unfade();
+    c.unfade_clip(layered);
+}
+
+fn draw_list(c: &Canvas, k: &mut Kit, p: &mut Pane, dx: f32, focused: bool) {
+    let cols = columns(p.head.w);
+    p.col_rects.clear();
+    let head = p.head.offset(dx, 0.0);
+    for &(key, x, cw) in &cols {
+        let r = R::new(head.x + x, head.y, cw, head.h);
+        let label = match key {
+            SortKey::Name => "Nome",
+            SortKey::Date => "Modificado em",
+            SortKey::Size => "Tamanho",
+            SortKey::Kind => "Tipo",
+        };
+        let on = p.sort.0 == key;
+        let pad = if key == SortKey::Name { 44.0 } else { 10.0 };
+        c.text(label, LABEL, R::new(r.x + pad, r.y, r.w - pad - 4.0, r.h), if on { white(0xE0) } else { white(0x99) });
+        if on {
+            let tw = ui::text_width(label, LABEL);
+            c.icon(if p.sort.1 { Icon::ChevronUp } else { Icon::ChevronDown }, Style::icons(12.0, Align::Left), R::new(r.x + pad + tw + 6.0, r.y, 14.0, r.h), white(0xC0));
+        }
+        p.col_rects.push((R::new(p.head.x + x, p.head.y, cw, p.head.h), key));
+    }
+    c.fill(R::new(p.head.x, p.head.bottom() - 1.0, p.head.w, 1.0), white(0x14));
+    let b = p.body;
+    c.clip(b);
+    if p.view.is_empty() {
+        draw_empty(p, c, b);
+    }
+    let today = to_local(now_ticks()) / TICKS_PER_DAY;
+    let first = (p.scroll / ROW) as usize;
+    let last = ((p.scroll + b.h) / ROW) as usize + 1;
+    for pos in first..last.min(p.view.len()) {
+        let i = p.view[pos];
+        let y = b.y + pos as f32 * ROW - p.scroll;
+        let row = R::new(b.x + dx, y, b.w, ROW);
+        row_back(p, c, pos, row.inset(1.0), 8.0, focused);
+        let e = &p.all[i];
+        let ir = R::new(row.x + 12.0, y + (ROW - 20.0) / 2.0, 20.0, 20.0);
+        let name = icon_name(k.places, &p.reps, e);
+        if let Some(bm) = ui::icon_bitmap(&c.dc, k.icons, &name, crate::icons::SMALL) {
+            c.bitmap(bm, ir, if ops::is_cut(&e.path) { 0.45 } else { 1.0 });
+        }
+        let (_, _, name_w) = cols[0];
+        let nr = R::new(row.x + 44.0, y, name_w - 48.0, ROW);
+        match p.rename.as_ref().filter(|r| r.0 == i) {
+            Some((_, tb)) => draw_edit(c, tb, nr, TITLE, k.caret_on),
+            None => c.text(&e.name, TITLE, nr, 0xFFFF_FFFF),
+        }
+        for &(key, x, cw) in &cols[1..] {
+            let s = match key {
+                SortKey::Date => fmt_date(to_local(e.modified), today),
+                SortKey::Size if !e.dir => fmt_size(e.size),
+                SortKey::Kind => kind_label(e),
+                _ => String::new(),
+            };
+            c.text(&s, SMALL, R::new(row.x + x + 10.0, y, cw - 14.0, ROW), white(0xA6));
+        }
+    }
+    c.unclip();
+    draw_scroll_bar(p, c, b, ROW * p.view.len() as f32);
+}
+
+fn draw_grid(c: &Canvas, k: &mut Kit, p: &mut Pane, dx: f32, focused: bool) {
+    p.col_rects.clear();
+    let b = p.body;
+    c.clip(b);
+    if p.view.is_empty() {
+        draw_empty(p, c, b);
+    }
+    let cols = grid_cols(b.w);
+    let first = (p.scroll / CELL_H) as usize * cols;
+    let last = (((p.scroll + b.h) / CELL_H) as usize + 1) * cols;
+    let label = Style::new(12.5, Weight::Normal, Align::Center).wrapped();
+    for pos in first..last.min(p.view.len()) {
+        let i = p.view[pos];
+        let (x, y) = item_pos(Mode::Grid, pos, b.w);
+        let cell = R::new(b.x + x + dx, b.y + y - p.scroll, CELL_W, CELL_H);
+        let pic = R::new(cell.x + (CELL_W - THUMB) / 2.0, cell.y + 8.0, THUMB, THUMB);
+        row_back(p, c, pos, R::new(cell.x + 6.0, cell.y + 2.0, CELL_W - 12.0, CELL_H - 4.0), 12.0, focused);
+        let e = p.all[i].clone();
+        let dim = if ops::is_cut(&e.path) { 0.45 } else { 1.0 };
+        let thumb = if e.dir { None } else { k.thumb(&c.dc, &e.path, THUMB_PX) };
+        match thumb {
+            Some(bm) => {
+                let s = unsafe { bm.GetPixelSize() };
+                let f = (THUMB / s.width as f32).min(THUMB / s.height as f32);
+                let (tw, th) = (s.width as f32 * f, s.height as f32 * f);
+                let r = R::new(pic.x + (THUMB - tw) / 2.0, pic.y + (THUMB - th) / 2.0, tw, th);
+                c.bitmap(&bm, r, dim);
+                c.outline(r, 4.0, white(0x30), 1.0);
+            }
+            None => {
+                let name = icon_name(k.places, &p.reps, &e);
+                if let Some(bm) = ui::icon_bitmap(&c.dc, k.icons, &name, crate::icons::LARGE) {
+                    c.bitmap(bm, pic.inset(8.0), dim);
+                }
+            }
+        }
+        let nr = R::new(cell.x + 8.0, pic.bottom() + 6.0, CELL_W - 16.0, 32.0);
+        match p.rename.as_ref().filter(|r| r.0 == i) {
+            Some((_, tb)) => draw_edit(c, tb, R::new(cell.x + 2.0, nr.y, CELL_W - 4.0, 22.0), Style::new(12.5, Weight::Normal, Align::Left), k.caret_on),
+            None => c.text(&e.name, label, nr, 0xFFFF_FFFF),
+        }
+    }
+    c.unclip();
+    draw_scroll_bar(p, c, b, content_h(Mode::Grid, p.view.len(), b.w));
+}
+
+impl View {
+    fn radius(&self) -> f32 {
+        if self.restore.is_some() { 0.0 } else { RADIUS }
+    }
+
+    /// Lays the window out for a `w` x `h` client (DIP): the toolbar, the panes of the active tab and where each draws.
+    fn layout(&mut self, w: f32, h: f32) {
+        let g = geo(w, h, PREVIEW_W * self.preview_a.pos.clamp(0.0, 1.0));
+        self.geo = g;
+        let n = self.tabs[self.tab].panes.len();
+        self.pane_rects = pane_areas(g.panes, n);
+        let focus = self.tabs[self.tab].focus;
+        for slot in 0..n {
+            let area = self.pane_rects[slot];
+            let p = if slot == focus { &mut self.p } else { &mut self.tabs[self.tab].panes[slot] };
+            let (_, head, body) = pane_parts(area, p.mode, n > 1);
+            p.head = head;
+            p.body = body;
+        }
+    }
 
     fn draw(&mut self, c: &Canvas, w: f32, h: f32) {
-        let g = geo(w, h, self.mode);
-        self.geo = g;
+        self.layout(w, h);
+        let g = self.geo;
+        let rad = self.radius();
         let full = R::new(0.0, 0.0, w, h);
-        c.round(full, RADIUS, SMOKE);
+        c.round(full, rad, SMOKE);
         // the sidebar a shade darker, inside the rounded corners
         c.clip(g.side);
-        c.round(full, RADIUS, 0x1A00_0000);
+        c.round(full, rad, 0x1A00_0000);
         c.unclip();
         c.fill(R::new(g.side.right(), 0.0, 1.0, h), white(0x1E));
         self.draw_side(c, g.side);
-        self.draw_top(c, &g);
+        self.draw_tabs(c, &g);
+        self.draw_toolbar(c, &g);
         c.fill(R::new(g.side.right() + 1.0, TOP_H - 1.0, w - g.side.right() - 1.0, 1.0), white(0x1E));
-        // the folder: slides in and fades in when it changes
-        let s = self.slide.pos;
-        let dx = s * 36.0;
-        let alpha = (1.0 - s.abs()).clamp(0.0, 1.0);
-        // the bottom edge dissolves while there is more below (the column header at the top stays crisp)
-        let below = (max_scroll(self) - self.scroll).clamp(0.0, 28.0);
-        let layered = c.fade_clip(R::new(g.side.right() + 1.0, TOP_H, w - g.side.right() - 1.0, g.foot_line - TOP_H), 0.0, below);
-        c.fade(alpha);
-        match self.mode {
-            Mode::List => self.draw_list(c, &g, dx),
-            Mode::Grid => self.draw_grid(c, &g, dx),
+        let n = self.tabs[self.tab].panes.len();
+        let focus = self.tabs[self.tab].focus;
+        let mut k = Kit { hwnd: self.hwnd, places: &self.places, icons: &mut self.icons, thumbs: &mut self.thumbs, asked: &mut self.asked, caret_on: self.caret_on };
+        for slot in 0..n {
+            let area = self.pane_rects[slot];
+            let p = if slot == focus { &mut self.p } else { &mut self.tabs[self.tab].panes[slot] };
+            draw_pane(c, &mut k, p, area, n > 1, slot == focus);
+            if slot + 1 < n {
+                c.fill(R::new(area.right(), area.y, 1.0, area.h), white(0x1E));
+            }
         }
-        c.unfade();
-        c.unfade_clip(layered);
+        if g.preview.w > 1.0 {
+            self.draw_preview(c, g.preview);
+        }
+        if let Some(r) = self.drop_hot {
+            c.round(r, 10.0, 0x307C_5CFF);
+            c.outline(r, 10.0, 0xFF7C_5CFF, 2.0);
+        }
         self.draw_foot(c, &g, w);
-        c.outline(full, RADIUS, white(0x40), 1.0);
+        c.outline(full, rad, white(0x40), 1.0);
         if self.ql.pos > 0.004 {
             self.draw_ql(c, w, h);
         }
@@ -2003,7 +3041,7 @@ impl View {
                 }
                 Side::Place { label, path, icon, sub } => {
                     let row = R::new(10.0, y, side.w - 20.0, hgt);
-                    let on = path.eq_ignore_ascii_case(&self.cur);
+                    let on = path.eq_ignore_ascii_case(&self.p.cur);
                     let ink = if on { 0xFFFF_FFFF } else { white(0xD8) };
                     c.icon(*icon, Style::icons(16.0, Align::Center), R::new(row.x + 6.0, y + (SIDE_ROW - 22.0) / 2.0, 22.0, 22.0), ink);
                     c.text(label, TITLE, R::new(row.x + 36.0, y, row.w - 42.0, SIDE_ROW), ink);
@@ -2017,13 +3055,54 @@ impl View {
         }
     }
 
-    fn draw_top(&mut self, c: &Canvas, g: &Geo) {
+    /// The tab strip (each tab with its folder's name and a cross, then "+") and the window's buttons.
+    fn draw_tabs(&mut self, c: &Canvas, g: &Geo) {
+        self.tab_rects.clear();
+        self.tab_x_rects.clear();
+        let n = self.tabs.len();
+        let plus_w = 30.0;
+        let tw = ((g.tabs.w - plus_w - 6.0) / n as f32).clamp(0.0, TAB_W);
+        let mut x = g.tabs.x;
+        for t in 0..n {
+            let r = R::new(x, g.tabs.y + 2.0, tw - 4.0, g.tabs.h - 4.0);
+            let on = t == self.tab;
+            let p = self.pane(t, self.tabs[t].focus);
+            let title = p.title();
+            if on {
+                c.round(r, 10.0, white(0x24));
+                c.outline(r, 10.0, white(0x1C), 1.0);
+            }
+            let ink = if on { 0xFFFF_FFFF } else { white(0x99) };
+            c.icon(if self.tabs[t].panes.len() > 1 { Icon::Columns2 } else { Icon::Folder }, Style::icons(13.0, Align::Center), R::new(r.x + 8.0, r.y, 18.0, r.h), ink);
+            let has_x = n > 1;
+            c.text(&title, Style::new(12.5, if on { Weight::Semi } else { Weight::Normal }, Align::Left), R::new(r.x + 30.0, r.y, r.w - 30.0 - if has_x { 26.0 } else { 8.0 }, r.h), ink);
+            if has_x {
+                let xr = R::new(r.right() - 26.0, r.y + (r.h - 20.0) / 2.0, 20.0, 20.0);
+                c.icon(Icon::X, Style::icons(12.0, Align::Center), xr, white(if on { 0xC0 } else { 0x70 }));
+                self.tab_x_rects.push((xr, t));
+            }
+            self.tab_rects.push((r, t));
+            x += tw;
+        }
+        let plus = R::new(x, g.tabs.y + (g.tabs.h - 26.0) / 2.0, 26.0, 26.0);
+        c.icon(Icon::Plus, Style::icons(15.0, Align::Center), plus, white(0xB0));
+        self.tab_rects.push((plus, usize::MAX));
+        // minimize, maximize (restore when maximized), close
+        let wb = Style::icons(15.0, Align::Center);
+        c.icon(Icon::Minus, wb, g.min, white(0xC8));
+        c.icon(if self.restore.is_some() { Icon::Copy } else { Icon::Square }, Style::icons(13.0, Align::Center), g.max, white(0xC8));
+        c.icon(Icon::X, Style::icons(16.0, Align::Center), g.close, white(0xC8));
+    }
+
+    fn draw_toolbar(&mut self, c: &Canvas, g: &Geo) {
         let tool = Style::icons(18.0, Align::Center);
-        c.icon(Icon::ChevronLeft, tool, g.back, if self.nav.back.is_empty() { white(0x50) } else { white(0xE0) });
-        c.icon(Icon::ChevronRight, tool, g.fwd, if self.nav.fwd.is_empty() { white(0x50) } else { white(0xE0) });
+        let p = &self.p;
+        c.icon(Icon::ChevronLeft, tool, g.back, if p.nav.back.is_empty() { white(0x50) } else { white(0xE0) });
+        c.icon(Icon::ChevronRight, tool, g.fwd, if p.nav.fwd.is_empty() { white(0x50) } else { white(0xE0) });
+        c.icon(Icon::ArrowUp, Style::icons(16.0, Align::Center), g.up, if parent_of(&p.cur).is_none() { white(0x50) } else { white(0xE0) });
         // the path, the last pieces first when it does not fit
         self.crumb_rects.clear();
-        let parts = crumbs(&self.cur);
+        let parts = crumbs(&self.p.cur);
         let sep = 18.0;
         let widths: Vec<f32> = parts.iter().map(|p| ui::text_width(&p.0, CRUMB) + 12.0).collect();
         let mut first = parts.len().saturating_sub(1);
@@ -2053,200 +3132,161 @@ impl View {
         }
         c.unclip();
         // the folder's filter
+        let p = &self.p;
         let f = g.field;
-        c.round(f, f.h / 2.0, if self.typing { white(0x26) } else { white(0x14) });
-        if self.typing {
+        c.round(f, f.h / 2.0, if p.typing { white(0x26) } else { white(0x14) });
+        if p.typing {
             c.outline(f, f.h / 2.0, white(0x30), 1.0);
         }
         c.icon(Icon::Search, Style::icons(14.0, Align::Center), R::new(f.x + 6.0, f.y, 24.0, f.h), white(0x99));
         let tr = R::new(f.x + 32.0, f.y, f.w - 42.0, f.h);
         c.clip(tr);
-        if self.tb.text.is_empty() {
+        if p.tb.text.is_empty() {
             c.text("Buscar nesta pasta", FIELD, tr, white(0x80));
-            if self.typing && self.caret_on {
+            if p.typing && self.caret_on {
                 c.fill(R::new(tr.x, tr.y + 8.0, 1.5, tr.h - 16.0), 0xFFFF_FFFF);
             }
         } else {
-            let cx = ui::text_width(self.tb.before_caret(), FIELD);
+            let cx = ui::text_width(p.tb.before_caret(), FIELD);
             let shift = (cx - tr.w + 4.0).max(0.0);
-            if self.tb.all {
-                c.round(R::new(tr.x - shift, tr.y + 7.0, ui::text_width(&self.tb.text, FIELD), tr.h - 14.0), 4.0, 0x667C_5CFF);
+            if p.tb.all {
+                c.round(R::new(tr.x - shift, tr.y + 7.0, ui::text_width(&p.tb.text, FIELD), tr.h - 14.0), 4.0, 0x667C_5CFF);
             }
-            c.text(&self.tb.text, FIELD, R::new(tr.x - shift, tr.y, tr.w + shift + 400.0, tr.h), 0xFFFF_FFFF);
-            if self.typing && self.caret_on && !self.tb.all {
+            c.text(&p.tb.text, FIELD, R::new(tr.x - shift, tr.y, tr.w + shift + 400.0, tr.h), 0xFFFF_FFFF);
+            if p.typing && self.caret_on && !p.tb.all {
                 c.fill(R::new(tr.x - shift + cx, tr.y + 8.0, 1.5, tr.h - 16.0), 0xFFFF_FFFF);
             }
         }
         c.unclip();
         for (r, icon, m) in [(g.list_btn, Icon::List, Mode::List), (g.grid_btn, Icon::LayoutGrid, Mode::Grid)] {
-            if self.mode == m {
+            let on = p.mode == m;
+            if on {
                 c.round(r, 8.0, white(0x26));
             }
-            c.icon(icon, Style::icons(16.0, Align::Center), r, if self.mode == m { 0xFFFF_FFFF } else { white(0xA6) });
+            c.icon(icon, Style::icons(16.0, Align::Center), r, if on { 0xFFFF_FFFF } else { white(0xA6) });
         }
-        c.icon(Icon::X, Style::icons(16.0, Align::Center), g.close, white(0xC8));
-    }
-
-    fn row_back(&self, c: &Canvas, pos: usize, r: R, radius: f32) {
-        if self.sel.set.contains(&pos) {
-            c.round(r, radius, white(0x2A));
-        } else {
-            let a = if self.hover == Some(pos) {
-                self.hover_a.pos
-            } else if self.fading == Some(pos) {
-                self.fade_a.pos
-            } else {
-                0.0
-            };
-            if a > 0.01 {
-                c.round(r, radius, white((0x14 as f32 * a.clamp(0.0, 1.0)) as u32));
-            }
-        }
-    }
-
-    fn draw_list(&mut self, c: &Canvas, g: &Geo, dx: f32) {
-        let cols = columns(g.head.w);
-        self.col_rects.clear();
-        let head = g.head.offset(dx, 0.0);
-        for &(k, x, cw) in &cols {
-            let r = R::new(head.x + x, head.y, cw, head.h);
-            let label = match k {
-                SortKey::Name => "Nome",
-                SortKey::Date => "Modificado em",
-                SortKey::Size => "Tamanho",
-                SortKey::Kind => "Tipo",
-            };
-            let on = self.sort.0 == k;
-            let pad = if k == SortKey::Name { 44.0 } else { 10.0 };
-            c.text(label, LABEL, R::new(r.x + pad, r.y, r.w - pad - 4.0, r.h), if on { white(0xE0) } else { white(0x99) });
+        let split = self.tabs[self.tab].panes.len() > 1;
+        for (r, icon, on) in [(g.split_btn, Icon::Columns2, split), (g.preview_btn, Icon::PanelRight, self.preview_on)] {
             if on {
-                let tw = ui::text_width(label, LABEL);
-                c.icon(if self.sort.1 { Icon::ChevronUp } else { Icon::ChevronDown }, Style::icons(12.0, Align::Left), R::new(r.x + pad + tw + 6.0, r.y, 14.0, r.h), white(0xC0));
+                c.round(r, 8.0, white(0x26));
             }
-            self.col_rects.push((R::new(g.head.x + x, g.head.y, cw, g.head.h), k));
+            c.icon(icon, Style::icons(16.0, Align::Center), r, if on { 0xFFFF_FFFF } else { white(0xA6) });
         }
-        c.fill(R::new(g.head.x, g.head.bottom() - 1.0, g.head.w, 1.0), white(0x14));
-        let b = g.body;
-        c.clip(b);
-        if self.view.is_empty() {
-            self.draw_empty(c, b);
-        }
-        let today = to_local(now_ticks()) / TICKS_PER_DAY;
-        let first = (self.scroll / ROW) as usize;
-        let last = ((self.scroll + b.h) / ROW) as usize + 1;
-        for pos in first..last.min(self.view.len()) {
-            let i = self.view[pos];
-            let y = b.y + pos as f32 * ROW - self.scroll;
-            let row = R::new(b.x + dx, y, b.w, ROW);
-            self.row_back(c, pos, row.inset(1.0), 8.0);
-            let e = self.all[i].clone();
-            let ir = R::new(row.x + 12.0, y + (ROW - 20.0) / 2.0, 20.0, 20.0);
-            let name = self.icon_name(&e);
-            if let Some(bm) = ui::icon_bitmap(&c.dc, &mut self.icons, &name, crate::icons::SMALL) {
-                c.bitmap(bm, ir, 1.0);
-            }
-            let (_, _, name_w) = cols[0];
-            let nr = R::new(row.x + 44.0, y, name_w - 48.0, ROW);
-            match self.rename.as_ref().filter(|r| r.0 == i) {
-                Some((_, tb)) => draw_edit(c, tb, nr, TITLE, self.caret_on),
-                None => c.text(&e.name, TITLE, nr, 0xFFFF_FFFF),
-            }
-            for &(k, x, cw) in &cols[1..] {
-                let s = match k {
-                    SortKey::Date => fmt_date(to_local(e.modified), today),
-                    SortKey::Size if !e.dir => fmt_size(e.size),
-                    SortKey::Kind => kind_label(&e),
-                    _ => String::new(),
-                };
-                c.text(&s, SMALL, R::new(row.x + x + 10.0, y, cw - 14.0, ROW), white(0xA6));
-            }
-        }
-        c.unclip();
-        self.draw_thumb_bar(c, b, ROW * self.view.len() as f32);
     }
 
-    fn draw_grid(&mut self, c: &Canvas, g: &Geo, dx: f32) {
-        self.col_rects.clear();
-        let b = g.body;
-        c.clip(b);
-        if self.view.is_empty() {
-            self.draw_empty(c, b);
+    /// The preview column: the selected item's picture (or text, or icon), its name and its details.
+    fn draw_preview(&mut self, c: &Canvas, r: R) {
+        c.fill(R::new(r.x, r.y, 1.0, r.h), white(0x1E));
+        c.clip(r);
+        let a = self.preview_a.pos.clamp(0.0, 1.0);
+        c.fade(a);
+        let inner = R::new(r.x + 18.0, r.y + 16.0, PREVIEW_W - 36.0, r.h - 32.0);
+        let picked = self.p.sel.cur.and_then(|c| self.p.view.get(c)).map(|&i| self.p.all[i].clone());
+        let Some(e) = picked else {
+            let n = self.p.view.len();
+            c.icon(Icon::Folder, Style::icons(40.0, Align::Center), R::new(inner.x, inner.y + inner.h / 2.0 - 70.0, inner.w, 50.0), white(0x50));
+            c.text(&self.p.title(), Style::new(15.0, Weight::Semi, Align::Center), R::new(inner.x, inner.y + inner.h / 2.0 - 10.0, inner.w, 24.0), white(0xC0));
+            c.text(&if n == 1 { "1 item".to_string() } else { format!("{n} itens") }, Style::new(12.5, Weight::Normal, Align::Center), R::new(inner.x, inner.y + inner.h / 2.0 + 16.0, inner.w, 20.0), white(0x80));
+            c.unfade();
+            c.unclip();
+            return;
+        };
+        if self.preview.path != e.path {
+            self.preview.load(&e);
         }
-        let cols = grid_cols(b.w);
-        let first = (self.scroll / CELL_H) as usize * cols;
-        let last = (((self.scroll + b.h) / CELL_H) as usize + 1) * cols;
-        let label = Style::new(12.5, Weight::Normal, Align::Center).wrapped();
-        for pos in first..last.min(self.view.len()) {
-            let i = self.view[pos];
-            let (x, y) = item_pos(Mode::Grid, pos, b.w);
-            let cell = R::new(b.x + x + dx, b.y + y - self.scroll, CELL_W, CELL_H);
-            let pic = R::new(cell.x + (CELL_W - THUMB) / 2.0, cell.y + 8.0, THUMB, THUMB);
-            self.row_back(c, pos, R::new(cell.x + 6.0, cell.y + 2.0, CELL_W - 12.0, CELL_H - 4.0), 12.0);
-            let e = self.all[i].clone();
-            let thumb = if e.dir { None } else { self.thumb(&c.dc, &e.path) };
-            match thumb {
-                Some(bm) => {
-                    let s = unsafe { bm.GetPixelSize() };
-                    let k = (THUMB / s.width as f32).min(THUMB / s.height as f32);
-                    let (tw, th) = (s.width as f32 * k, s.height as f32 * k);
-                    let r = R::new(pic.x + (THUMB - tw) / 2.0, pic.y + (THUMB - th) / 2.0, tw, th);
-                    c.bitmap(&bm, r, 1.0);
-                    c.outline(r, 4.0, white(0x30), 1.0);
-                }
-                None => {
-                    let name = self.icon_name(&e);
-                    if let Some(bm) = ui::icon_bitmap(&c.dc, &mut self.icons, &name, crate::icons::LARGE) {
-                        c.bitmap(bm, pic.inset(8.0), 1.0);
+        // the picture: the worker's big thumbnail; a text file shows its first lines; anything else its icon
+        let pic_h = (inner.h * 0.42).clamp(120.0, 260.0);
+        let pic = R::new(inner.x, inner.y, inner.w, pic_h);
+        if !e.dir && self.preview.img.is_none() {
+            let mut k = Kit { hwnd: self.hwnd, places: &self.places, icons: &mut self.icons, thumbs: &mut self.thumbs, asked: &mut self.asked, caret_on: false };
+            if let Some(b) = k.thumb(&c.dc, &e.path, preview::PICTURE_PX) {
+                let s = unsafe { b.GetPixelSize() };
+                self.preview.img = Some((b, s.width as f32, s.height as f32));
+            }
+        }
+        let mut y = pic.bottom() + 14.0;
+        match (&self.preview.img, &self.preview.text) {
+            (Some((b, bw, bh)), _) => {
+                let k = (pic.w / bw).min(pic.h / bh).min(1.5);
+                let (fw, fh) = (bw * k, bh * k);
+                let ir = R::new(pic.x + (pic.w - fw) / 2.0, pic.y + (pic.h - fh) / 2.0, fw, fh);
+                c.bitmap(b, ir, 1.0);
+                c.outline(ir, 6.0, white(0x30), 1.0);
+            }
+            (None, Some(lines)) => {
+                c.round(pic, 10.0, 0xE6_0E0F_12); // near opaque: the glass behind would bleed through the code
+                c.clip(pic.inset(10.0));
+                let mono = Style::new(11.5, Weight::Normal, Align::Left);
+                for (n, l) in lines.iter().enumerate() {
+                    let ly = pic.y + 10.0 + n as f32 * 16.0;
+                    if ly > pic.bottom() {
+                        break;
                     }
+                    c.text(l, mono, R::new(pic.x + 10.0, ly, pic.w * 3.0, 16.0), white(0xC8));
+                }
+                c.unclip();
+            }
+            _ => {
+                let name = icon_name(&self.places, &self.p.reps, &e);
+                if let Some(bm) = ui::icon_bitmap(&c.dc, &mut self.icons, &name, crate::icons::LARGE) {
+                    let s = 96.0f32.min(pic.h);
+                    c.bitmap(bm, R::new(pic.x + (pic.w - s) / 2.0, pic.y + (pic.h - s) / 2.0, s, s), 1.0);
                 }
             }
-            let nr = R::new(cell.x + 8.0, pic.bottom() + 6.0, CELL_W - 16.0, 32.0);
-            match self.rename.as_ref().filter(|r| r.0 == i) {
-                Some((_, tb)) => draw_edit(c, tb, R::new(cell.x + 2.0, nr.y, CELL_W - 4.0, 22.0), Style::new(12.5, Weight::Normal, Align::Left), self.caret_on),
-                None => c.text(&e.name, label, nr, 0xFFFF_FFFF),
+        }
+        c.text(&e.name, Style::new(15.0, Weight::Semi, Align::Center).wrapped(), R::new(inner.x, y, inner.w, 42.0), 0xFFFF_FFFF);
+        y += 50.0;
+        c.fill(R::new(inner.x, y, inner.w, 1.0), white(0x1E));
+        y += 10.0;
+        for (label, value) in &self.preview.info {
+            if y + 22.0 > inner.bottom() {
+                break;
             }
+            c.text(label, Style::new(12.0, Weight::Normal, Align::Left), R::new(inner.x, y, 92.0, 22.0), white(0x80));
+            c.text(value, Style::new(12.5, Weight::Normal, Align::Left), R::new(inner.x + 96.0, y, inner.w - 96.0, 22.0), white(0xE0));
+            y += 24.0;
         }
+        c.unfade();
         c.unclip();
-        self.draw_thumb_bar(c, b, content_h(Mode::Grid, self.view.len(), b.w));
-    }
-
-    fn draw_empty(&self, c: &Canvas, b: R) {
-        let t = if self.tb.text.trim().is_empty() { "Pasta vazia".to_string() } else { format!("Nada aqui com \u{201C}{}\u{201D}", self.tb.text.trim()) };
-        c.text(&t, Style::new(15.0, Weight::Normal, Align::Center), R::new(b.x, b.y + b.h / 2.0 - 40.0, b.w, 30.0), white(0x80));
-    }
-
-    fn draw_thumb_bar(&self, c: &Canvas, b: R, total: f32) {
-        if total > b.h && b.h > 0.0 {
-            let th = (b.h * b.h / total).max(24.0);
-            let ty = b.y + (b.h - th) * (self.scroll / (total + 8.0 - b.h).max(1.0)).clamp(0.0, 1.0);
-            c.round(R::new(b.right() - 4.0, ty, 3.0, th), 1.5, white(0x40));
-        }
     }
 
     fn draw_foot(&self, c: &Canvas, g: &Geo, w: f32) {
         c.fill(R::new(g.side.right() + 1.0, g.foot_line, w - g.side.right() - 1.0, 1.0), white(0x1E));
         let r = R::new(g.side.right() + 20.0, g.foot_line + 1.0, w - g.side.right() - 40.0, FOOT_H - 1.0);
+        // a file operation running: its bar and words take the footer
+        if let Some(job) = ops::progress() {
+            let bar = R::new(r.x, r.y + (r.h - 4.0) / 2.0 + 9.0, (r.w * 0.36).min(260.0), 4.0);
+            c.text(&job.label, Style::new(12.5, Weight::Semi, Align::Left), R::new(r.x, r.y - 4.0, r.w * 0.6, r.h), 0xFFFF_FFFF);
+            c.round(bar, 2.0, white(0x24));
+            if let Some(f) = job.fraction {
+                c.round(R::new(bar.x, bar.y, bar.w * f.clamp(0.0, 1.0), bar.h), 2.0, 0xFF7C_5CFF);
+            }
+            c.text(&job.detail, Style::new(12.0, Weight::Normal, Align::Right), R::new(r.x, r.y, r.w - 30.0, r.h), white(0xA6));
+            c.icon(Icon::X, Style::icons(13.0, Align::Center), R::new(r.right() - 22.0, r.y + (r.h - 22.0) / 2.0, 22.0, 22.0), white(0xC0));
+            return;
+        }
         match &self.status {
             Some(s) => c.text(s, Style::new(12.5, Weight::Semi, Align::Left), r, 0xFFFF_D27A),
             None => {
-                let n = self.view.len();
-                let k = self.sel.set.len();
+                let p = &self.p;
+                let n = p.view.len();
+                let k = p.sel.set.len();
                 let mut s = if k > 0 { format!("{k} de {n} selecionado{}", if k == 1 { "" } else { "s" }) } else if n == 1 { "1 item".into() } else { format!("{n} itens") };
-                if !self.free.is_empty() {
-                    s.push_str(&format!("  \u{00B7}  {}", self.free));
+                if !p.free.is_empty() {
+                    s.push_str(&format!("  \u{00B7}  {}", p.free));
                 }
                 c.text(&s, Style::new(12.0, Weight::Normal, Align::Left), r, white(0x99));
             }
         }
-        c.text("Espaço  Prévia      F2  Renomear      \u{232B}  Voltar", Style::new(12.0, Weight::Normal, Align::Right), r, white(0x80));
+        c.text("Ctrl+T  Nova aba      Alt+P  Prévia      F2  Renomear", Style::new(12.0, Weight::Normal, Align::Right), r, white(0x80));
     }
 
     fn draw_ql(&mut self, c: &Canvas, w: f32, h: f32) {
         let t = self.ql.pos.clamp(0.0, 1.05);
         let full = R::new(0.0, 0.0, w, h);
-        c.round(full, RADIUS, ((0xA0 as f32 * t.min(1.0)) as u32) << 24);
-        let Some(i) = self.sel.cur.and_then(|p| self.view.get(p).copied()) else { return };
-        let e = self.all[i].clone();
+        c.round(full, self.radius(), ((0xA0 as f32 * t.min(1.0)) as u32) << 24);
+        let Some(i) = self.p.sel.cur.and_then(|p| self.p.view.get(p).copied()) else { return };
+        let e = self.p.all[i].clone();
         if self.ql_img.as_ref().is_none_or(|q| q.0 != e.path) {
             let big = if e.dir { None } else { crate::icons::thumbnail(&e.path, 1600).and_then(|p| ui::px_bitmap(&c.dc, &p)) };
             let big = big.map(|b| {
@@ -2270,7 +3310,7 @@ impl View {
                 c.bitmap(&b, r, 1.0);
             }
             None => {
-                let name = self.icon_name(&e);
+                let name = icon_name(&self.places, &self.p.reps, &e);
                 if let Some(bm) = ui::icon_bitmap(&c.dc, &mut self.icons, &name, crate::icons::LARGE) {
                     let s = 128.0f32.min(area.h);
                     c.bitmap(bm, R::new(area.x + (area.w - s) / 2.0, area.y + (area.h - s) / 2.0, s, s), 1.0);
@@ -2315,20 +3355,43 @@ fn draw_edit(c: &Canvas, tb: &TextBox, r: R, style: Style, caret_on: bool) {
 
 impl Panel for Explorer {
     fn msg(&mut self, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> Option<LRESULT> {
+        if let Some(r) = shell::menu_msg(msg, wp, lp) {
+            return Some(r);
+        }
         match msg {
             WM_NCHITTEST => return Some(self.hit_nc(hwnd, lp)),
             WM_NCCALCSIZE if wp.0 != 0 => return Some(LRESULT(0)),
             WM_CLOSE => self.hide(),
-            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 != WA_INACTIVE && self.v.visible && self.v.rename.is_none() => {
+            WM_ACTIVATE if (wp.0 & 0xFFFF) as u32 != WA_INACTIVE && self.v.visible && self.v.p.rename.is_none() => {
                 self.reload(); // back from another app: what it changed in the folder shows
+                if let Some(o) = self.other_slot() {
+                    let t = self.v.tab;
+                    refresh(&mut self.v.tabs[t].panes[o]);
+                }
                 self.paint();
             }
-            WM_SIZE => {
-                self.win.resized((lp.0 & 0xFFFF) as i32, ((lp.0 >> 16) & 0xFFFF) as i32);
+            ops::WM_OPS => {
+                if wp.0 == 1 {
+                    self.on_ops_done();
+                } else {
+                    self.paint();
+                }
+            }
+            WM_NCLBUTTONDBLCLK if wp.0 as u32 == HTCAPTION => {
+                self.toggle_max();
+                return Some(LRESULT(0));
+            }
+            WM_MBUTTONUP => {
+                let (x, y) = self.to_dip(lp);
+                self.middle_click(x, y);
                 self.paint();
-                let m = max_scroll(&self.v);
-                self.v.scroll = self.v.scroll.min(m);
-                self.v.target = self.v.target.min(m);
+            }
+            WM_LBUTTONUP => {
+                let (x, y) = self.to_dip(lp);
+                self.release(x, y);
+            }
+            WM_SIZE => {
+                self.fit_client();
             }
             WM_GETMINMAXINFO => {
                 unsafe {
@@ -2339,7 +3402,7 @@ impl Panel for Explorer {
             }
             WM_DPICHANGED => {
                 self.win.scale = (wp.0 & 0xFFFF) as f32 / 96.0;
-                rf_glass::set_options(hwnd.0 as isize, glass(self.win.scale));
+                rf_glass::set_options(hwnd.0 as isize, glass(self.win.scale, self.v.radius()));
                 let r = unsafe { &*(lp.0 as *const RECT) };
                 unsafe {
                     let _ = SetWindowPos(hwnd, None, r.left, r.top, r.right - r.left, r.bottom - r.top, SWP_NOZORDER | SWP_NOACTIVATE);
@@ -2349,7 +3412,7 @@ impl Panel for Explorer {
             WM_TIMER => match wp.0 {
                 T_CARET => {
                     self.v.caret_on = !self.v.caret_on;
-                    if self.v.typing || self.v.rename.is_some() {
+                    if self.v.p.typing || self.v.p.rename.is_some() {
                         self.paint();
                     }
                 }
@@ -2389,13 +3452,42 @@ impl Panel for Explorer {
             WM_MOUSEWHEEL => {
                 let delta = ((wp.0 >> 16) & 0xFFFF) as i16 as f32;
                 if !self.v.ql_on {
-                    self.v.target = (self.v.target - delta * 1.2).clamp(0.0, max_scroll(&self.v));
+                    // the pane under the pointer scrolls, focused or not (the wheel's point is on the screen)
+                    let mut pt = POINT { x: (lp.0 & 0xFFFF) as i16 as i32, y: ((lp.0 >> 16) & 0xFFFF) as i16 as i32 };
+                    unsafe {
+                        let _ = ScreenToClient(hwnd, &mut pt);
+                    }
+                    let (x, y) = (pt.x as f32 / self.win.scale, pt.y as f32 / self.win.scale);
+                    let t = self.v.tab;
+                    let q = match self.slot_at(x, y) {
+                        Some(slot) if slot != self.v.tabs[t].focus => &mut self.v.tabs[t].panes[slot],
+                        _ => &mut self.v.p,
+                    };
+                    q.target = (q.target - delta * 1.2).clamp(0.0, max_scroll(q));
                     self.animate();
                 }
                 return Some(LRESULT(0));
             }
             WM_MOUSEMOVE => {
                 let (x, y) = self.to_dip(lp);
+                // pressed on an item and moved away: the selection is dragged (out to any app, or into a pane, a tab, a place)
+                if let Some((px, py)) = self.v.press
+                    && wp.0 & 1 != 0 // MK_LBUTTON
+                    && ((x - px).abs() > 6.0 || (y - py).abs() > 6.0)
+                {
+                    self.v.press = None;
+                    let paths = self.selected_paths();
+                    if !paths.is_empty() {
+                        ui::defer(hwnd, move || {
+                            let e = shell::start_drag(hwnd, &paths);
+                            log::info!("explorer: drag of {} item(s) ended with effect {}", paths.len(), e.0);
+                            with(|x| {
+                                x.reload();
+                                x.paint();
+                            });
+                        });
+                    }
+                }
                 let h = if self.v.ql_on { None } else { self.item_under(x, y) };
                 let mut t = TRACKMOUSEEVENT { cbSize: size_of::<TRACKMOUSEEVENT>() as u32, dwFlags: TME_LEAVE, hwndTrack: hwnd, dwHoverTime: 0 };
                 unsafe {
@@ -2603,9 +3695,17 @@ mod tests {
         assert_eq!(item_at(Mode::Grid, 5, bw, CELL_W * 1.5, CELL_H * 1.5), None, "past the last item");
         assert_eq!(item_at(Mode::List, 3, bw, 10.0, ROW * 2.5), Some(2));
         assert_eq!(content_h(Mode::Grid, 9, bw), CELL_H * 3.0);
-        let g = geo(980.0, 620.0, Mode::List);
-        assert!(g.path.right() < g.field.x && g.field.right() < g.list_btn.x && g.grid_btn.right() < g.close.x);
-        assert!(g.body.y >= g.head.bottom() && g.body.bottom() <= g.foot_line);
+        let g = geo(980.0, 620.0, 0.0);
+        assert!(g.path.right() < g.field.x && g.field.right() < g.list_btn.x && g.grid_btn.right() < g.split_btn.x && g.split_btn.right() < g.preview_btn.x);
+        assert!(g.tabs.right() < g.min.x && g.min.right() <= g.max.x && g.max.right() <= g.close.x && g.close.right() < 980.0);
+        assert_eq!(g.preview.w, 0.0);
+        let (l, h, b) = pane_parts(g.panes, Mode::List, false);
+        assert!(l.h == 0.0 && b.y >= h.bottom() && b.bottom() <= g.foot_line);
+        let gp = geo(980.0, 620.0, PREVIEW_W);
+        assert_eq!(gp.panes.right(), gp.preview.x);
+        assert!((gp.preview.right() - 980.0).abs() < 0.01);
+        let two = pane_areas(gp.panes, 2);
+        assert!((two[0].w - two[1].w).abs() < 0.01 && (two[1].right() - gp.panes.right()).abs() < 0.01 && two[0].right() < two[1].x);
     }
 
     #[test]

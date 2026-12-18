@@ -25,10 +25,26 @@ pub enum Cmd {
     Menu,
     /// the file manager
     Explorer,
+    /// the folders queued by `--open-folder` (see [`send_folder`])
+    Folder,
+    /// Win+E: the file manager in the user's folder, a new tab when it is open
+    ExplorerNew,
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 9] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews, Cmd::Genie, Cmd::Menu, Cmd::Explorer];
+    pub const ALL: [Cmd; 11] = [
+        Cmd::Search,
+        Cmd::Launchpad,
+        Cmd::Control,
+        Cmd::Notifications,
+        Cmd::Tray,
+        Cmd::Previews,
+        Cmd::Genie,
+        Cmd::Menu,
+        Cmd::Explorer,
+        Cmd::Folder,
+        Cmd::ExplorerNew,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -41,6 +57,8 @@ impl Cmd {
             Cmd::Genie => "genie",
             Cmd::Menu => "menu",
             Cmd::Explorer => "explorer",
+            Cmd::Folder => "folder",
+            Cmd::ExplorerNew => "explorer-new",
         }
     }
 
@@ -62,6 +80,8 @@ pub fn dispatch(c: Cmd) {
         Cmd::Genie => crate::dock::genie_demo(),
         Cmd::Menu => crate::bar::menu_demo(),
         Cmd::Explorer => crate::explorer::toggle(),
+        Cmd::Folder => take_folders().iter().for_each(|f| crate::explorer::open_folder(f)),
+        Cmd::ExplorerNew => crate::explorer::open_new(),
         Cmd::Control | Cmd::Notifications | Cmd::Tray => crate::bar::open_panel(c.name()),
     }
 }
@@ -108,6 +128,38 @@ pub fn send_exit() -> bool {
     signal(&ns(EXIT_EVENT))
 }
 
+/// The queue `--open-folder` writes for the running instance (a file, since an event carries no path).
+fn folder_queue() -> std::path::PathBuf {
+    std::env::temp_dir().join(format!("{}.txt", ns("DomGlass.Rs.Folders")))
+}
+
+/// `--open-folder <path>`: hands the folder to the running instance. False when none runs (nothing is written then).
+pub fn send_folder(path: &str) -> bool {
+    use std::io::Write;
+    if unsafe { OpenEventW(EVENT_MODIFY_STATE, false, &HSTRING::from(Cmd::Folder.event())) }.is_err() {
+        return false;
+    }
+    let ok = std::fs::OpenOptions::new().create(true).append(true).open(folder_queue()).and_then(|mut f| writeln!(f, "{path}")).is_ok();
+    ok && send(Cmd::Folder)
+}
+
+/// The queued folders, oldest first; the queue is emptied (renamed away first, so a writer meanwhile starts a fresh one).
+fn take_folders() -> Vec<String> {
+    let q = folder_queue();
+    let taken = q.with_extension("taking");
+    if std::fs::rename(&q, &taken).is_err() {
+        return Vec::new();
+    }
+    let text = std::fs::read_to_string(&taken).unwrap_or_default();
+    let _ = std::fs::remove_file(&taken);
+    parse_queue(&text)
+}
+
+/// One folder per line, blank lines ignored.
+pub fn parse_queue(text: &str) -> Vec<String> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty()).map(str::to_string).collect()
+}
+
 /// `--open <panel>`: asks the running instance to show a panel.
 pub fn send(c: Cmd) -> bool {
     signal(&c.event())
@@ -151,7 +203,8 @@ mod tests {
             assert_eq!(Cmd::parse(c.name()), Some(c));
         }
         assert_eq!(Cmd::parse(""), None);
-        assert_eq!(Cmd::ALL.len(), 9);
+        assert_eq!(Cmd::ALL.len(), 11);
+        assert_eq!(parse_queue("C:\\a\r\n\r\n  D:\\b c  \n"), ["C:\\a", "D:\\b c"]);
     }
 
     #[test]

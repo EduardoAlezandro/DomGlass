@@ -34,6 +34,7 @@ pub enum Id {
     HideTaskbar,
     WinKey,
     Startup,
+    Folders,
     Accent,
     Glass,
     Pin(usize),
@@ -49,7 +50,7 @@ pub enum Id {
 pub fn height(monitors: usize) -> f32 {
     TITLE_H + 4.0 // title row
         + 42.0 + 40.0 + monitors as f32 * 30.0 // Monitores: header, note, one row each
-        + 42.0 + 3.0 * 28.0 + 42.0 + 44.0 // Geral: header, three checks, accent, glass
+        + 42.0 + 4.0 * 28.0 + 42.0 + 44.0 // Geral: header, four checks, accent, glass
         + 42.0 + LIST_H + 42.0 // Fixados no dock: header, list, buttons
         + 58.0 + 22.0 // the action row and the bottom margin
 }
@@ -82,6 +83,8 @@ pub struct SettingsWin {
     hide_taskbar: bool,
     win_key: bool,
     startup: bool,
+    /// folders open in DomGlass (the registry, see explorer::shell)
+    folders: bool,
     accent: TextBox,
     accent_focus: bool,
     glass: i32,
@@ -142,6 +145,7 @@ impl SettingsWin {
             hide_taskbar: true,
             win_key: true,
             startup: false,
+            folders: false,
             accent: TextBox::default(),
             accent_focus: false,
             glass: 10,
@@ -183,6 +187,7 @@ impl SettingsWin {
         self.hide_taskbar = cfg.hide_taskbar;
         self.win_key = cfg.win_key_opens_search;
         self.startup = crate::app::startup_enabled();
+        self.folders = crate::explorer::is_default_explorer();
         self.accent = TextBox { text: cfg.accent.clone(), caret: cfg.accent.chars().count(), all: false };
         self.accent_focus = false;
         self.glass = cfg.glass_opacity.clamp(0, 90);
@@ -240,6 +245,7 @@ impl SettingsWin {
             Id::HideTaskbar => self.hide_taskbar = !self.hide_taskbar,
             Id::WinKey => self.win_key = !self.win_key,
             Id::Startup => self.startup = !self.startup,
+            Id::Folders => self.folders = !self.folders,
             Id::Accent => {}
             Id::Glass => self.set_glass(x),
             Id::Pin(i) => self.sel = Some(i),
@@ -264,6 +270,9 @@ impl SettingsWin {
             Id::Save => {
                 let s = self.collect();
                 self.close();
+                if self.folders != crate::explorer::is_default_explorer() && !crate::explorer::set_default_explorer(self.folders) {
+                    log::warn!("settings: could not change which app opens folders");
+                }
                 crate::app::save_settings(s, self.startup);
             }
         }
@@ -284,7 +293,7 @@ impl SettingsWin {
         if !self.visible {
             return;
         }
-        let (mons, hide, wk, st, glass) = (&self.mons, self.hide_taskbar, self.win_key, self.startup, self.glass);
+        let (mons, hide, wk, st, glass, folders) = (&self.mons, self.hide_taskbar, self.win_key, self.startup, self.glass, self.folders);
         let (accent, focus, pinned, sel, hover, caret) = (&self.accent, self.accent_focus, &self.pinned, self.sel, self.hover, self.caret_on);
         let (scroll, hits) = (self.list_scroll, &mut self.hits);
         let r = self.win.draw(1.0, |c, w, h| {
@@ -320,6 +329,7 @@ impl SettingsWin {
                 ("Esconder barra de tarefas do Windows", hide, Id::HideTaskbar),
                 ("Tecla Windows abre a busca do DomGlass (Ctrl+Esc abre o Iniciar)", wk, Id::WinKey),
                 ("Iniciar com o Windows", st, Id::Startup),
+                ("Abrir pastas no DomGlass (Win+E e pastas de outros apps)", folders, Id::Folders),
             ] {
                 check(c, hits, R::new(X0, y - 4.0, WIDE, 28.0), label, on, id);
                 y += 28.0;
@@ -573,7 +583,8 @@ mod tests {
     #[test]
     fn the_window_grows_by_one_row_per_monitor() {
         assert_eq!(height(2) - height(1), 30.0);
-        assert!(height(1) > 500.0 && height(1) < 700.0);
+        // fits a 1080p screen at 125 % with room for the bar: 1080 / 1.25 = 864
+        assert!(height(1) > 500.0 && height(1) < 760.0, "{}", height(1));
     }
 
     #[test]

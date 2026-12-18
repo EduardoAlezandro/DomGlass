@@ -413,20 +413,75 @@ pub fn unregister_panel(hwnd: HWND) {
 
 pub const POPUP_CLASS: PCWSTR = w!("DomGlass.Popup");
 
+/// Posted to a panel to run what [`defer`] queued.
+pub const WM_DEFER: u32 = WM_APP + 0x2FB;
+
+thread_local! {
+    /// Posted messages that found their panel busy: (hwnd, msg, wparam, lparam), posted again when it is free.
+    static BUSY: RefCell<Vec<(isize, u32, usize, isize)>> = const { RefCell::new(Vec::new()) };
+    static DEFERRED: RefCell<Vec<Box<dyn FnOnce()>>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Runs `f` soon, from the message loop, with no panel borrowed: for what must not hold the panel while it waits (a drag and
+/// drop's modal loop, in which the panel still has to paint and answer the drop target).
+pub fn defer(hwnd: HWND, f: impl FnOnce() + 'static) {
+    DEFERRED.with_borrow_mut(|d| d.push(Box::new(f)));
+    unsafe {
+        let _ = PostMessageW(Some(hwnd), WM_DEFER, WPARAM(0), LPARAM(0));
+    }
+}
+
+/// Like [`defer`], for code that found a panel busy: it waits, without a message of its own, until some panel is free again.
+pub fn later(f: impl FnOnce() + 'static) {
+    DEFERRED.with_borrow_mut(|d| d.push(Box::new(f)));
+}
+
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == WM_DEFER {
+        for f in DEFERRED.with_borrow_mut(std::mem::take) {
+            f();
+        }
+        return LRESULT(0);
+    }
     if msg == crate::anim::WM_FRAME {
         crate::pop::frame(hwnd); // and the panel's own animations below
     }
-    let panel = PANELS.with_borrow(|v| v.iter().find(|p| p.0 == hwnd.0 as isize).map(|p| p.1.clone()));
-    // A message sent while the panel handles another one (ShowWindow, a modal menu) finds it busy and gets the default: never a
-    // second borrow, since the release build aborts on a panic.
-    if let Some(p) = panel
-        && let Ok(mut p) = p.try_borrow_mut()
-        && let Some(r) = p.msg(hwnd, msg, wp, lp)
-    {
+    // the Windows context menu's submenus (Send to, Open with) draw through these while its modal loop holds the explorer
+    if let Some(r) = crate::explorer::menu_msg(msg, wp, lp) {
         return r;
     }
-    unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    let panel = PANELS.with_borrow(|v| v.iter().find(|p| p.0 == hwnd.0 as isize).map(|p| p.1.clone()));
+    let Some(p) = panel else { return unsafe { DefWindowProcW(hwnd, msg, wp, lp) } };
+    // A message sent while the panel handles another one (ShowWindow, a modal menu) finds it busy and gets the default: never a
+    // second borrow, since the release build aborts on a panic. Our own posted notices (a job ended, a thumbnail is ready) are
+    // kept instead and posted again once the panel is free, or they would be lost for good.
+    let r = match p.try_borrow_mut() {
+        Ok(mut b) => b.msg(hwnd, msg, wp, lp),
+        Err(_) => {
+            if (WM_APP..0xC000).contains(&msg) {
+                BUSY.with_borrow_mut(|q| {
+                    if !q.contains(&(hwnd.0 as isize, msg, wp.0, lp.0)) {
+                        q.push((hwnd.0 as isize, msg, wp.0, lp.0));
+                    }
+                });
+                return LRESULT(0);
+            }
+            None
+        }
+    };
+    if p.try_borrow().is_ok() {
+        for (h, m, w, l) in BUSY.with_borrow_mut(std::mem::take) {
+            unsafe {
+                let _ = PostMessageW(Some(HWND(h as *mut _)), m, WPARAM(w), LPARAM(l));
+            }
+        }
+        if DEFERRED.with_borrow(|d| !d.is_empty()) {
+            unsafe {
+                let _ = PostMessageW(Some(hwnd), WM_DEFER, WPARAM(0), LPARAM(0));
+            }
+        }
+    }
+    r.unwrap_or_else(|| unsafe { DefWindowProcW(hwnd, msg, wp, lp) })
 }
 
 pub fn register_popup_class() -> Result<()> {

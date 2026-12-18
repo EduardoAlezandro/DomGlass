@@ -23,6 +23,7 @@ NAMES = sorted(
     moon music music-2 pause pin pin-off plane play power rotate-ccw search settings skip-back skip-forward sun video
     volume-1 volume-2 volume-x wifi wifi-off x zap
     clipboard-paste copy external-link eye folder-open folder-plus link pencil scissors trash-2
+    minus square plus columns-2 panel-right archive package-open ellipsis arrow-up arrow-right ban
     """.split()
 )
 

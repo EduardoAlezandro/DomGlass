@@ -2,3 +2,4 @@ bin/
 obj/
 .vs/
 *.user
+rust/crates/domglass/assets/*-preview.png

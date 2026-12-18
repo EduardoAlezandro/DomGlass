@@ -64,6 +64,10 @@ windows = { version = "0.62", features = [
     "Win32_System_DataExchange",
     "Win32_System_Memory",
     "Win32_System_Ole",
+    # explorer: the keys an IDropTarget gets (MODIFIERKEYS_FLAGS)
+    "Win32_System_SystemServices",
+    # explorer: PIDLs for the shell's context menu and drag and drop
+    "Win32_UI_Shell_Common",
     "Win32_UI_Controls_Dialogs",
     # topo: Core Audio volume, DDC/CI brightness, WinRT media/radios/notifications/network, tray host, power, registry, IP Helper, PDH (GPU)
     "Win32_Media_Audio",

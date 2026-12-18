@@ -8,7 +8,9 @@
 //!   --winkey          the Windows key opens the search (default: on in a normal run with no C# DomGlass running)
 //!   --hide-taskbar    hides the Windows taskbar (default: as --winkey; never in a test run)
 //! Commands for a running instance or for the exe alone:
-//!   --exit | --open search|launchpad|control|notifications|tray|previews|genie|menu|explorer | --startup on|off | --selftest | --restore-taskbar
+//!   --exit | --open search|launchpad|control|notifications|tray|previews|genie|menu|explorer|explorer-new | --startup on|off | --selftest | --restore-taskbar
+//!   --open-folder <path>   the folder in the file manager (the command folders open with when DomGlass is the default for them)
+//!   --default-explorer on|off   folders and Win+E open in DomGlass, or in the Windows Explorer again (per user, no admin)
 //!   --tray-host       DomGlass hosts the tray icons itself (own Shell_TrayWnd; off: the C# DomGlass or explorer owns them)
 //! `DOMGLASS_CONFIG_DIR` points the settings and the file index at another folder (tests). Log: %TEMP%\domglass-rs.log
 
@@ -105,6 +107,16 @@ fn main() {
         ipc::send(cmd);
         return;
     }
+    if let Some(v) = arg("--default-explorer") {
+        std::process::exit(if explorer::set_default_explorer(v == "on") { 0 } else { 1 });
+    }
+    // a folder opened anywhere in Windows (when folders open in DomGlass): to the running instance, or this one starts and shows it
+    let open_folder = arg("--open-folder").map(|p| explorer::folder_arg(&p));
+    if let Some(p) = &open_folder
+        && ipc::send_folder(p)
+    {
+        return;
+    }
     if !ipc::first_instance() {
         return;
     }
@@ -152,7 +164,12 @@ fn main() {
     }
     let tid = unsafe { GetCurrentThreadId() };
     ipc::serve(tid);
-    if has("--winkey") || (normal && settings::win_key_opens_search()) {
+    explorer::is_default_explorer(); // Win+E reads the cached answer
+    if let Some(p) = &open_folder {
+        explorer::open_folder(p);
+    }
+    // the hook also carries Win+E when folders open in DomGlass
+    if has("--winkey") || (normal && (settings::win_key_opens_search() || explorer::FOLDERS_HERE.load(std::sync::atomic::Ordering::Relaxed))) {
         winkey::start(tid);
     }
 
