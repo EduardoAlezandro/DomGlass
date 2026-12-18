@@ -24,7 +24,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PWSTR, Result, w};
 
 use crate::panel::Content;
-use crate::draw::{Fonts, Img, R, T, Ui, white};
+use crate::draw::{Fonts, Img, R, T, Ui};
 
 // ---------- pure logic (tested below) ----------
 
@@ -674,8 +674,8 @@ impl Content for Flyout {
         for (i, icon) in self.icons.iter().enumerate() {
             let cell = R::new(1.0 + 8.0 + (i % COLS) as f32 * CELL_W, 1.0 + 8.0 + (i / COLS) as f32 * CELL_H, CELL_W, CELL_H);
             let dim = self.drag.as_deref() == Some(icon.key.as_str());
-            if ui.hover(cell) && !dim {
-                ui.fill(cell, 8.0, white(0x26 as f32 / 255.0));
+            if !dim {
+                ui.hover_plate(cell, 8.0, 0x26 as f32 / 255.0);
             }
             if let Some(img) = &icon.img {
                 ui.bitmap_alpha(R::new(cell.l + (CELL_W - ICON) / 2.0, cell.t + (CELL_H - ICON) / 2.0, ICON, ICON), img, if dim { 0.35 } else { 1.0 });

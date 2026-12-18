@@ -347,7 +347,8 @@ impl Content for NotificationCenter {
                 continue;
             }
             let hover = ui.hover(card) && ui.hover(view);
-            ui.fill(card, 14.0, white(if hover { 0x20 } else { 0x12 } as f32 / 255.0));
+            let k = ui.ease(card, 0, if hover { 1.0 } else { 0.0 });
+            ui.fill(card, 14.0, white((0x12 as f32 + (0x20 - 0x12) as f32 * k) / 255.0));
             ui.stroke(card.inset(0.5), 14.0, white(0x1C as f32 / 255.0));
             let ix = card.l + CARD_PAD.0;
             let row_y = card.t + CARD_PAD.1;

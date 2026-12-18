@@ -68,6 +68,9 @@ pub struct Panel {
     mouse: Option<(f32, f32)>,
     down: bool,
     shown_at: Instant,
+    /// Hover fades and sliding switches (`draw::Tweens`), and when the last frame was drawn.
+    tweens: crate::draw::Tweens,
+    painted: Instant,
 }
 
 thread_local! {
@@ -78,6 +81,8 @@ thread_local! {
 
 const CLASS: PCWSTR = w!("DomGlass.Panel");
 const POLL_TIMER: usize = 1;
+/// Frame-clock id of the panels' little transitions (pop uses its own).
+const TWEEN: u8 = 5;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// `--open` (tests): the panel opens without a click, so it never gets the focus; it stays until the program ends.
@@ -188,6 +193,8 @@ impl Panel {
             mouse: None,
             down: false,
             shown_at: Instant::now(),
+            tweens: Default::default(),
+            painted: Instant::now(),
         })
     }
 
@@ -230,6 +237,7 @@ impl Panel {
         self.shown_at = Instant::now();
         self.mouse = None;
         self.down = false;
+        self.tweens.clear(); // a panel opens still: no fades left over from last time
         self.paint();
         let style = if self.content.centered_on_cursor() { crate::pop::PANEL_CENTER_TOP } else { crate::pop::PANEL_RIGHT };
         crate::pop::show(self.hwnd, &self.gfx.visual, &self.gfx.dcomp, opts, style);
@@ -252,6 +260,8 @@ impl Panel {
             let _ = KillTimer(Some(self.hwnd), POLL_TIMER);
         }
         crate::pop::hide(self.hwnd);
+        crate::anim::frames_off_for(self.hwnd, TWEEN);
+        self.tweens.moving = false;
         CHANGED.set(true);
     }
 
@@ -319,11 +329,24 @@ impl Panel {
             ui.origin = (wr.left, wr.top);
             let mut cp = POINT::default();
             ui.cursor = GetCursorPos(&mut cp).ok().map(|_| (cp.x, cp.y));
+            // a transition already running steps by the real time; one starting now takes a 60 Hz step, not the idle gap
+            let now = Instant::now();
+            let mut tw = std::mem::take(&mut self.tweens);
+            tw.dt = if tw.moving { now.duration_since(self.painted).as_secs_f32().min(0.05) } else { 1.0 / 60.0 };
+            tw.moving = false;
+            self.painted = now;
+            ui.tw = std::cell::RefCell::new(tw);
             ui.clear();
             let (wd, hd) = (w as f32 / scale, h as f32 / scale);
             ui.surface(R::new(0.0, 0.0, wd, hd), self.content.radius());
             self.content.frame(&ui);
             *close = ui.close.get();
+            self.tweens = ui.tw.replace(Default::default());
+            if self.tweens.moving {
+                crate::anim::frames_on_for(self.hwnd, TWEEN);
+            } else {
+                crate::anim::frames_off_for(self.hwnd, TWEEN);
+            }
             drop(ui);
             surface.EndDraw()?;
             g.dcomp.Commit()?;
@@ -357,6 +380,11 @@ impl Panel {
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     if msg == crate::anim::WM_FRAME {
         crate::pop::frame(hwnd);
+        with_panels(|ps| {
+            if let Some(p) = ps.iter_mut().find(|p| p.hwnd == hwnd && p.visible && p.tweens.moving) {
+                p.frame(Ev::default());
+            }
+        });
         return LRESULT(0);
     }
     // a message sent from inside one of our own calls (ShowWindow, SetWindowPos) finds the list borrowed: default handling

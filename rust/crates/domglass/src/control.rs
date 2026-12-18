@@ -390,14 +390,17 @@ impl ControlCenter {
     #[allow(clippy::too_many_arguments)]
     fn toggle(&self, ui: &Ui, r: R, glyph: Icon, label: &str, on: bool, enabled: bool, accent: Option<(f32, f32, f32)>) -> bool {
         let a = if enabled { 1.0 } else { 0.4 };
-        if enabled && ui.hover(r) {
-            ui.fill(r, 10.0, white(0x14 as f32 / 255.0));
+        if enabled {
+            ui.hover_plate(r, 10.0, 0x14 as f32 / 255.0);
         }
         // macOS style: the state lives in the icon's disc (accent when on), the label and a small state line beside it
         let disc = R::new(r.l + 4.0, r.t + (r.h() - 28.0) / 2.0, 28.0, 28.0);
         let (rr, g, b) = accent.unwrap_or(ACCENT);
-        let fill = if on { windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { r: rr, g, b, a: 0.9 * a } } else { white(0x1E as f32 / 255.0 * a) };
-        ui.fill(disc, 14.0, fill);
+        let k = ui.ease(disc, 1, if on { 1.0 } else { 0.0 });
+        ui.fill(disc, 14.0, white(0x1E as f32 / 255.0 * a * (1.0 - k)));
+        if k > 0.0 {
+            ui.fill(disc, 14.0, windows::Win32::Graphics::Direct2D::Common::D2D1_COLOR_F { r: rr, g, b, a: 0.9 * a * k });
+        }
         ui.icon(glyph, disc, T::icon(15.0).alpha(a));
         let tx = disc.r + 10.0;
         ui.text(label, R::new(tx, r.t + 1.0, r.r - tx - 4.0, r.h() / 2.0 + 1.0), T::ui(13.0).bold().alpha(a));

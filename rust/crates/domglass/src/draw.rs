@@ -177,6 +177,37 @@ impl Fonts {
 }
 
 /// One frame of drawing. `ox`/`oy` is where the surface starts in the texture (BeginDraw's offset), in DIP.
+/// Little transitions of an immediate-mode panel (hover plates fading, switch knobs sliding): one eased value per
+/// widget, keyed by where the widget sits and a tag. A value first seen starts at its target, so a panel opens still.
+#[derive(Default)]
+pub struct Tweens {
+    vals: std::collections::HashMap<(i32, i32, u8), f32>,
+    /// Seconds since the last frame (the panel sets it).
+    pub dt: f32,
+    /// Some value has not reached its target yet: the panel asks for another frame.
+    pub moving: bool,
+}
+
+impl Tweens {
+    /// Moves the value of `key` toward `target` (an exponential ease, about 150 ms) and returns it.
+    pub fn ease(&mut self, key: (f32, f32, u8), target: f32) -> f32 {
+        let k = (key.0.round() as i32, key.1.round() as i32, key.2);
+        let a = 1.0 - (-self.dt * 18.0).exp();
+        let v = self.vals.entry(k).or_insert(target);
+        *v += (target - *v) * a;
+        if (target - *v).abs() < 0.004 {
+            *v = target;
+        } else {
+            self.moving = true;
+        }
+        *v
+    }
+    pub fn clear(&mut self) {
+        self.vals.clear();
+        self.moving = false;
+    }
+}
+
 pub struct Ui<'a> {
     pub dc: &'a ID2D1DeviceContext,
     pub fonts: &'a Fonts,
@@ -199,12 +230,14 @@ pub struct Ui<'a> {
     pub close: std::cell::Cell<bool>,
     /// Wheel notches this frame (positive = up).
     pub wheel: f32,
+    /// The panel's transitions, lent for this frame.
+    pub tw: std::cell::RefCell<Tweens>,
 }
 
 impl<'a> Ui<'a> {
     pub fn new(dc: &'a ID2D1DeviceContext, fonts: &'a Fonts, ox: f32, oy: f32) -> Result<Ui<'a>> {
         let brush = unsafe { dc.CreateSolidColorBrush(&white(1.0), None)? };
-        Ok(Ui { dc, fonts, brush, ox, oy, mouse: None, down: false, pressed: None, clicked: None, right_clicked: None, window: 0, size: (0.0, 0.0), origin: (0, 0), scale: 1.0, cursor: None, close: std::cell::Cell::new(false), wheel: 0.0 })
+        Ok(Ui { dc, fonts, brush, ox, oy, mouse: None, down: false, pressed: None, clicked: None, right_clicked: None, window: 0, size: (0.0, 0.0), origin: (0, 0), scale: 1.0, cursor: None, close: std::cell::Cell::new(false), wheel: 0.0, tw: Default::default() })
     }
 
     fn rc(&self, r: R) -> D2D_RECT_F {
@@ -223,6 +256,21 @@ impl<'a> Ui<'a> {
 
     pub fn hover(&self, r: R) -> bool {
         self.mouse.is_some_and(|(x, y)| r.contains(x, y))
+    }
+
+    /// An eased 0..1 for the widget at `r` (see `Tweens`); `tag` tells apart two transitions of one widget.
+    pub fn ease(&self, r: R, tag: u8, target: f32) -> f32 {
+        self.tw.borrow_mut().ease((r.l, r.t, tag), target)
+    }
+
+    /// A hover plate that fades in and out: `alpha` of white at full hover. Returns whether the pointer is over `r`.
+    pub fn hover_plate(&self, r: R, radius: f32, alpha: f32) -> bool {
+        let h = self.hover(r);
+        let k = self.ease(r, 0, if h { 1.0 } else { 0.0 });
+        if k > 0.0 {
+            self.fill(r, radius, white(alpha * k));
+        }
+        h
     }
 
     /// The button was released over `r` this frame.
@@ -351,9 +399,7 @@ impl<'a> Ui<'a> {
 
     /// A flat icon button (C#: the "Glass" button style): an icon, a light plate under the pointer. True when clicked.
     pub fn glyph_button(&self, r: R, icon: Icon, size: f32, tint: Option<(f32, f32, f32)>) -> bool {
-        if self.hover(r) {
-            self.fill(r, 10.0, white(0x24 as f32 / 255.0));
-        }
+        self.hover_plate(r, 10.0, 0x24 as f32 / 255.0);
         self.icon(icon, r, T::icon(size).rgb(tint.unwrap_or((1.0, 1.0, 1.0))));
         self.click(r)
     }
@@ -361,9 +407,12 @@ impl<'a> Ui<'a> {
     /// iOS-style switch, 38x20: pill track, knob, accent when on.
     pub fn switch(&self, r: R, on: bool, enabled: bool) -> bool {
         let a = if enabled { 1.0 } else { 0.4 };
-        let track = if on { rgba(ACCENT, a) } else { white(0x38 as f32 / 255.0 * a) };
-        self.fill(r, r.h() / 2.0, track);
-        let kx = if on { r.r - 2.0 - 16.0 } else { r.l + 2.0 };
+        let k = self.ease(r, 1, if on { 1.0 } else { 0.0 }); // the knob slides, the track crossfades
+        self.fill(r, r.h() / 2.0, white(0x38 as f32 / 255.0 * a * (1.0 - k)));
+        if k > 0.0 {
+            self.fill(r, r.h() / 2.0, rgba(ACCENT, a * k));
+        }
+        let kx = r.l + 2.0 + (r.w() - 4.0 - 16.0) * k;
         self.dot(kx + 8.0, r.t + r.h() / 2.0, 8.0, white(a));
         enabled && self.click(r)
     }
@@ -395,6 +444,26 @@ pub fn dots_lit(fraction: f64) -> usize {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tweens_start_still_then_ease_and_settle() {
+        let mut t = Tweens { dt: 1.0 / 60.0, ..Default::default() };
+        assert_eq!(t.ease((10.0, 20.0, 0), 1.0), 1.0); // first sight: already there
+        assert!(!t.moving);
+        let mut v = t.ease((10.0, 20.0, 0), 0.0);
+        assert!(v > 0.0 && v < 1.0 && t.moving);
+        let mut frames = 1;
+        while v > 0.0 {
+            let prev = v;
+            t.moving = false;
+            v = t.ease((10.0, 20.0, 0), 0.0);
+            assert!(v < prev && v >= 0.0, "monotonic, no overshoot");
+            frames += 1;
+            assert!(frames < 60, "settles within a second");
+        }
+        assert!(!t.moving && frames > 5, "but not instantly: {frames} frames");
+        assert_eq!(t.ease((10.0, 20.0, 1), 1.0), 1.0, "another tag is another value");
+    }
 
     #[test]
     fn meter_pick_clamps_to_the_ends() {
