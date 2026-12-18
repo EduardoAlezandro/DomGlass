@@ -169,7 +169,7 @@ sealed class SettingsWindow : Window
     }
 }
 
-/// Start with Windows, ahead of everything else: a Task Scheduler logon task fires as the user logs on, before Explorer
+/// Start with Windows, ahead of the other startup apps: a Task Scheduler logon task fires as the user logs on, before Explorer
 /// works through the Run key (Steam, Discord...). Creating it needs admin once (one UAC prompt); if declined, falls back
 /// to the Run key, which needs no admin but starts alongside the other startup apps.
 static class Startup
