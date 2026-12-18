@@ -31,14 +31,34 @@ reescrever.** Se enxugar o C# chegar perto da meta, o Eduardo decide se a reescr
    demanda, ReadyToRun. Anotar o ganho de cada um.
 3. Entregar uma tabela "peça → MB" ao Eduardo. Ele decide: enxugar o C# ou seguir para a Fase 1.
 
+## Bases escolhidas pelo Eduardo (2026-12-18)
+
+- **Explorador de arquivos do DomGlass = fork do rustyfiles** (github.com/gelenmedya/rustyfiles, MIT, Rust,
+  ~14,5 mil estrelas, ativo). Ele já é um substituto do Explorer: abas, dois painéis, arquivos compactados como
+  pasta, pré-visualização. Interface em GPUI (fork `rf-gpui` deles), workspace com crates `rf-*`.
+  Manter o `LICENSE` e o aviso de copyright deles em tudo o que vier de lá.
+- **Vidro = `crates/rf-glass` do rustyfiles (MIT).** Crate isolada, sem depender do resto. Vidro líquido por shader
+  (`glass.hlsl`): captura a tela atrás da janela, desfoca e refrata, e o DirectComposition mostra atrás da cena do GPUI.
+  Tem ajuste de frost, tint, refração e saturação (`LookParams`) e versão para peças pequenas, como a ilha do dock (`Look::sized`).
+  O mesmo vidro serve para barra, dock, search e explorador, e o visual fica igual em tudo.
+- **WacOS (github.com/renzyxreal/WacOS) NÃO pode ser usado como fonte.** A licença dele ("Source-Available") proíbe
+  copiar ou adaptar qualquer parte (código, shaders, algoritmos, assets) em outro projeto sem permissão escrita do
+  autor, e o DomGlass é público, com licença MIT. Não leia o código dele para reescrever. Os GIFs de
+  `docs/screenshots/liquid-glass-*.gif` podem servir só como referência visual do resultado. Se o Eduardo quiser
+  algo específico de lá, ele tem de pedir permissão escrita ao autor antes.
+- **Custo do vidro a medir:** o `rf-glass` captura a tela (Windows.Graphics.Capture ou Desktop Duplication) e
+  roda um shader. Medir RAM e GPU com barra + dock nos dois monitores (um ultrawide) contra a meta de < 100 MB.
+  Se estourar, a saída é o backdrop do DWM (acrílico) nas peças que ficam sempre na tela, deixando o vidro líquido para os painéis.
+
 ## Arquitetura proposta
 
 - **Linguagem e base:** Rust estável, crate `windows` (windows-rs) para Win32, COM e WinRT.
-- **Desenho:** DirectComposition + Direct2D + DirectWrite. O vidro sai de `DwmSetWindowAttribute`
-  (backdrop acrílico/mica), como já é feito em `src/Native.cs` (`ApplyGlass`). Animação pelo
-  DirectComposition, que roda na taxa do monitor.
-  - Alternativa a avaliar no spike da Fase 1: Slint (UI declarativa, renderer Skia ou FemtoVG). Menos
-    código de layout, mas confirme vidro, transparência por pixel e janelas não ativáveis antes de escolher.
+- **Interface:** GPUI, a mesma pilha do rustyfiles (fork `rf-gpui` + `gpui-kit`), para o shell e o explorador
+  dividirem componentes, tema e vidro. GPUI desenha na GPU e acompanha a taxa do monitor.
+  - No spike da Fase 1, confirmar que dá para fazer com GPUI: janela sem foco (`WS_EX_NOACTIVATE`), sempre no topo,
+    fora da barra de tarefas, AppBar reservando espaço (barra de cima) e DPI por monitor. Se algo não fechar,
+    a janela daquela peça vira Win32 direto (windows-rs) com o `rf-glass` por baixo.
+- **Vidro:** `rf-glass` (ver Bases escolhidas).
 - **Layout no repo:** pasta `rust/` com workspace Cargo, uma crate por área (regra "services-first" do
   Eduardo; duas sessões podem trabalhar em crates diferentes sem colidir):
 
@@ -56,7 +76,12 @@ rust/
     control-center/     som, brilho, wifi, bluetooth, energia
     notifications/
     settings/           settings.json (formato compatível com o C#) e janela de configurações
+    explorer/           fork do rustyfiles (ou submódulo), com o tema e o vidro do DomGlass
 ```
+
+Decisão a tomar na Fase 1 e registrar aqui: o explorador entra no mesmo workspace (as crates `rf-*` copiadas para
+`rust/crates/`, com o crédito) ou continua como repo fork próprio, consumido por git. O fork separado facilita puxar
+atualizações do rustyfiles; o mesmo workspace facilita dividir componentes.
 
 ## Mapa C# → Rust (o que cada arquivo faz hoje)
 
@@ -81,9 +106,9 @@ Total: ~4.800 linhas de C#. O comportamento de cada tela está no `HANDOFF.md` e
 Cada fase termina com o critério de aceite cumprido e o C# ainda funcionando. O C# só sai quando o Rust
 tiver paridade e o Eduardo aprovar.
 
-1. **Spike (2–3 dias):** uma janela de barra no topo com vidro, texto, relógio e uma animação de abrir/fechar.
-   Aceite: RAM < 20 MB, aparece em < 300 ms, animação na taxa do monitor, DPI certo nos dois monitores.
-   Aqui se escolhe entre DComp/D2D direto e Slint.
+1. **Spike (2–3 dias):** compilar o rustyfiles do jeito que está e medir RAM e tempo de abertura. Depois, uma barra
+   no topo em GPUI com `rf-glass`, texto, relógio e uma animação de abrir/fechar.
+   Aceite: barra com vidro < 40 MB, aparece em < 300 ms, animação na taxa do monitor, DPI certo nos dois monitores.
 2. **Shell + barra + dock (sem bandeja):** instância única, `--exit`, `--open`, esconder/restaurar a barra
    do Windows (sempre restaurar ao sair ou travar), dock com ordem salva, arrastar e miniaturas.
 3. **Search + launchpad:** índice de apps, índice de arquivos (portar `FileIndex.cs` e o formato de
@@ -91,6 +116,8 @@ tiver paridade e o Eduardo aprovar.
 4. **Bandeja:** hospedar a área de notificação, ícones, cliques repassados, ordem fixa, seta.
    Aceite: Discord, Bitdefender, Steam e Gerenciador de Tarefas aparecem e respondem a clique.
 5. **Central de controle + notificações + configurações.**
+5b. **Explorador:** rustyfiles com o tema e o vidro do DomGlass, aberto pelo dock, pelo search ("Abrir local") e
+   pelo Win+E se o Eduardo quiser. Aceite: abrir pasta, copiar/colar, arrastar para o dock e pré-visualização funcionando.
 6. **Troca:** início com o Windows apontando para o exe Rust, comparação de métricas com a tabela das
    Metas, e o C# fica arquivado.
 
