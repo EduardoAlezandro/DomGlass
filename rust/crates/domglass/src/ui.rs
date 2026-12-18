@@ -31,6 +31,7 @@ use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{PCWSTR, Result, w};
 
 use crate::bar::Gfx;
+use crate::lucide::{self, Icon};
 
 // ------------------------------------------------------------------ geometry and colour
 
@@ -92,24 +93,24 @@ pub enum Align {
     Right,
 }
 
-/// A text style: size in DIP, weight, alignment; `icons` = Segoe Fluent Icons; `wrap` = wraps instead of trimming with an ellipsis;
+/// A text style: size in DIP, weight, alignment; `wrap` = wraps instead of trimming with an ellipsis;
 /// `top` = starts at the top of its box instead of the middle.
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub struct Style {
     pub size10: u32,
     pub weight: Weight,
     pub align: Align,
-    pub icons: bool,
     pub wrap: bool,
     pub top: bool,
 }
 
 impl Style {
     pub const fn new(size: f32, weight: Weight, align: Align) -> Style {
-        Style { size10: (size * 10.0) as u32, weight, align, icons: false, wrap: false, top: false }
+        Style { size10: (size * 10.0) as u32, weight, align, wrap: false, top: false }
     }
+    /// The size and alignment of a Lucide icon (`Canvas::icon`).
     pub const fn icons(size: f32, align: Align) -> Style {
-        Style { size10: (size * 10.0) as u32, weight: Weight::Normal, align, icons: true, wrap: false, top: false }
+        Style { size10: (size * 10.0) as u32, weight: Weight::Normal, align, wrap: false, top: false }
     }
     pub const fn wrapped(mut self) -> Style {
         self.wrap = true;
@@ -146,9 +147,8 @@ pub fn format(s: Style) -> Option<IDWriteTextFormat> {
             Weight::Normal => DWRITE_FONT_WEIGHT_NORMAL,
             Weight::Semi => DWRITE_FONT_WEIGHT_SEMI_BOLD,
         };
-        let family = if s.icons { w!("Segoe Fluent Icons") } else { w!("Segoe UI Variable Text") };
         unsafe {
-            let t = f.dw.CreateTextFormat(family, None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s.size10 as f32 / 10.0, w!("pt-BR")).ok()?;
+            let t = f.dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, weight, DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, s.size10 as f32 / 10.0, w!("pt-BR")).ok()?;
             let _ = t.SetTextAlignment(match s.align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -214,6 +214,17 @@ impl Canvas {
         let Some(fmt) = format(style) else { return };
         let u: Vec<u16> = s.encode_utf16().collect();
         unsafe { self.dc.DrawText(&u, &fmt, &self.rect(r), self.ink(c), D2D1_DRAW_TEXT_OPTIONS_NONE, DWRITE_MEASURING_MODE_NATURAL) }
+    }
+    /// A Lucide icon of the style's size in `r`, placed by the style's alignment and centered vertically.
+    pub fn icon(&self, icon: Icon, style: Style, r: R, c: Argb) {
+        let size = style.size10 as f32 / 10.0;
+        let x = match style.align {
+            Align::Left => r.x,
+            Align::Center => r.x + (r.w - size) / 2.0,
+            Align::Right => r.right() - size,
+        };
+        let sq = self.rect(R::new(x, r.y + (r.h - size) / 2.0, size, size));
+        lucide::draw(&self.dc, icon, sq, self.ink(c));
     }
     pub fn bitmap(&self, b: &ID2D1Bitmap1, r: R, opacity: f32) {
         unsafe { self.dc.DrawBitmap(b, Some(&self.rect(r)), opacity, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None) }

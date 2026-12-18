@@ -16,6 +16,7 @@ use windows::Win32::UI::Controls::WM_MOUSELEAVE;
 use windows::Win32::UI::Input::KeyboardAndMouse::{TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::lucide::Icon;
 use crate::ui::{self, Align, Panel, R, Style, Weight, Win, white};
 
 const CARD_W: f32 = 232.0;
@@ -263,7 +264,7 @@ impl Previews {
                 }
                 c.text(&card.title, Style::new(12.5, Weight::Normal, Align::Left), R::new(cr.x + 8.0, cr.y, cr.w - 40.0, TITLE_H), 0xFFFF_FFFF);
                 if hover == Some(i) {
-                    c.text("\u{E711}", Style::icons(10.0, Align::Center), xr, white(0xE6));
+                    c.icon(Icon::X, Style::icons(10.0, Align::Center), xr, white(0xE6));
                 }
                 if card.thumb.is_none()
                     && let Some(b) = ui::icon_bitmap(&c.dc, icons, &card.exe, crate::icons::SMALL)

@@ -26,6 +26,9 @@ mod ipc;
 mod launchpad;
 mod launcher;
 mod logic;
+mod lucide;
+mod lucide_icons;
+mod lucide_sheet;
 mod previews;
 mod search;
 mod settings;
@@ -74,6 +77,11 @@ fn main() {
     // A run that only asks something of the exe or of a running instance does not need a log or a window.
     if has("--selftest") {
         std::process::exit(if app::selftest() { 0 } else { 1 });
+    }
+    if let Some(path) = arg("--render-icons") {
+        // offscreen, no window and no instance: draws every Lucide icon into a PNG so they can be checked by eye
+        let scale = args.iter().position(|a| a == "--render-icons").and_then(|i| args.get(i + 2)).and_then(|s| s.parse().ok()).unwrap_or(2.0);
+        std::process::exit(if lucide_sheet::render(&path, scale) { 0 } else { 1 });
     }
     if has("--restore-taskbar") {
         app::taskbar::restore_force();

@@ -11,6 +11,7 @@ use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::Input::KeyboardAndMouse::{ReleaseCapture, SetCapture};
 use windows::Win32::UI::WindowsAndMessaging::*;
 
+use crate::lucide::Icon;
 use crate::settings::{self, Settings};
 use crate::ui::{self, Align, Argb, Canvas, Panel, R, Style, TextBox, Weight, Win, white};
 
@@ -292,7 +293,7 @@ impl SettingsWin {
             let mut y = 0.0;
             c.text("DomGlass", Style::new(15.0, Weight::Semi, Align::Left), R::new(X0, 0.0, 300.0, TITLE_H), 0xFFFF_FFFF);
             let close = R::new(W - 14.0 - 40.0, 6.0, 40.0, 32.0);
-            button_glyph(c, close, "\u{E711}", hover == Some(Id::Close));
+            button_glyph(c, close, Icon::X, hover == Some(Id::Close));
             hits.push((close, Id::Close));
             y += TITLE_H + 4.0;
 
@@ -396,7 +397,7 @@ fn check(c: &Canvas, hits: &mut Vec<(R, Id)>, row: R, label: &str, on: bool, id:
     let b = R::new(row.x, row.y + (row.h - 18.0) / 2.0, 18.0, 18.0);
     if on {
         c.round(b, 4.0, 0xFF7C_5CFF);
-        c.text("\u{E73E}", Style::icons(12.0, Align::Center), b, 0xFFFF_FFFF);
+        c.icon(Icon::Check, Style::icons(12.0, Align::Center), b, 0xFFFF_FFFF);
     } else {
         c.outline(b, 4.0, white(0x99), 1.5);
     }
@@ -413,11 +414,11 @@ fn button(c: &Canvas, hits: &mut Vec<(R, Id)>, x: f32, y: f32, label: &str, id: 
     w
 }
 
-fn button_glyph(c: &Canvas, r: R, glyph: &str, hot: bool) {
+fn button_glyph(c: &Canvas, r: R, glyph: Icon, hot: bool) {
     if hot {
         c.round(r, 10.0, white(0x24));
     }
-    c.text(glyph, Style::icons(14.0, Align::Center), r, 0xFFFF_FFFF);
+    c.icon(glyph, Style::icons(14.0, Align::Center), r, 0xFFFF_FFFF);
 }
 
 /// The open-file dialog for an exe or a shortcut (links are followed, as the C# dialog does).

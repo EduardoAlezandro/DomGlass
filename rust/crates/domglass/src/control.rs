@@ -8,6 +8,7 @@ use windows::core::Result;
 
 use crate::media::{self, Cmd};
 use crate::panel::Content;
+use crate::lucide::Icon;
 use crate::sys;
 use crate::draw::{ACCENT, Fonts, METER_TICKS, R, T, Ui, dots_lit, meter_pick, white};
 
@@ -176,11 +177,11 @@ impl Content for ControlCenter {
         // ---- header ----
         let hy = lay.header;
         ui.text("Controles", R::new(x0, hy, 200.0, HEADER_H), T::ui(17.0).bold());
-        if ui.glyph_button(R::new(W - PAD_X - 32.0, hy, 32.0, HEADER_H), "\u{E7F4}", 15.0, None) {
+        if ui.glyph_button(R::new(W - PAD_X - 32.0, hy, 32.0, HEADER_H), Icon::Monitor, 15.0, None) {
             sys::launch("ms-settings:display");
             ui.close.set(true);
         }
-        if ui.glyph_button(R::new(W - PAD_X - 64.0, hy, 32.0, HEADER_H), "\u{E713}", 15.0, None) {
+        if ui.glyph_button(R::new(W - PAD_X - 64.0, hy, 32.0, HEADER_H), Icon::Settings, 15.0, None) {
             sys::launch("ms-settings:");
             ui.close.set(true);
         }
@@ -201,13 +202,13 @@ impl Content for ControlCenter {
         // a desktop on cable: the switch shows the wired link and cannot be flipped
         let wifi_on = if wl.ready && wl.wifi.is_none() { net != sys::Net::Offline } else { wl.wifi.unwrap_or(false) };
         let wifi_enabled = wl.wifi.is_some();
-        self.half(ui, na, sys::net_glyph(net), net_title, &net_sub, wifi_on, wifi_enabled, "ms-settings:network", Some(RadioKind::WiFi));
+        self.half(ui, na, sys::net_icon(net), net_title, &net_sub, wifi_on, wifi_enabled, "ms-settings:network", Some(RadioKind::WiFi));
         let (bt_sub, bt_on) = match wl.bluetooth {
             None => ("Indisponível", false),
             Some(true) => ("Ligado", true),
             Some(false) => ("Desligado", false),
         };
-        self.half(ui, nb, "\u{E702}", "Bluetooth", bt_sub, bt_on, wl.bluetooth.is_some(), "ms-settings:bluetooth", Some(RadioKind::Bluetooth));
+        self.half(ui, nb, Icon::Bluetooth, "Bluetooth", bt_sub, bt_on, wl.bluetooth.is_some(), "ms-settings:bluetooth", Some(RadioKind::Bluetooth));
         ui.line(R::new(x0, lay.pair + PAIR_H + 12.0, cw, 1.0), 0x1E as f32 / 255.0);
 
         // ---- sound ----
@@ -218,7 +219,7 @@ impl Content for ControlCenter {
         let pct = if muted { "Mudo".to_string() } else { pct_text(level * 100.0) };
         let sy = lay.sound;
         let glyph = R::new(x0, sy, 26.0, SLIDER_H);
-        ui.text(sys::sound_glyph(shown), glyph, T::icon(18.0));
+        ui.icon(sys::sound_icon(shown), glyph, T::icon(18.0));
         if ui.click(glyph) {
             sys::volume_set_muted(!muted);
         }
@@ -235,7 +236,7 @@ impl Content for ControlCenter {
         if let Some(by) = lay.bright {
             let cur = if self.drag == Drag::Bright { self.bright_val } else { self.bright_known().unwrap_or(self.bright_val) };
             let (_, v) = self.slider(ui, by, "Brilho", "Monitor", &pct_text(cur * 100.0), cur, Drag::Bright);
-            ui.text("\u{E706}", R::new(x0, by, 26.0, SLIDER_H), T::icon(18.0));
+            ui.icon(Icon::Sun, R::new(x0, by, 26.0, SLIDER_H), T::icon(18.0));
             if let Some(v) = v {
                 self.bright_val = v;
                 sys::brightness_set(v);
@@ -250,10 +251,10 @@ impl Content for ControlCenter {
         let any_radio = wl.wifi.is_some() || wl.bluetooth.is_some();
         let airplane_on = any_radio && wl.wifi != Some(true) && wl.bluetooth != Some(true);
         let toggles = [
-            ("\u{E793}", "Modo escuro", self.dark_on, true),
-            ("\u{EC32}", "Manter acordado", self.awake_on, true),
-            ("\u{E709}", "Modo avião", airplane_on, any_radio),
-            ("\u{E74F}", "Mudo", muted, true),
+            (Icon::Contrast, "Modo escuro", self.dark_on, true),
+            (Icon::Coffee, "Manter acordado", self.awake_on, true),
+            (Icon::Plane, "Modo avião", airplane_on, any_radio),
+            (Icon::VolumeX, "Mudo", muted, true),
         ];
         for (i, (g, label, on, enabled)) in toggles.into_iter().enumerate() {
             let r = R::new(x0 + col * (i % 2) as f32, ty + 36.0 * (i / 2) as f32, col - 8.0, 36.0);
@@ -278,14 +279,14 @@ impl Content for ControlCenter {
         if let Some(my) = lay.media {
             ui.line(R::new(x0, my - 13.0, cw, 1.0), 0x1E as f32 / 255.0);
             let ctl = |i: f32| R::new(W - PAD_X - 32.0 * (3.0 - i), my + 4.0, 32.0, 32.0);
-            if ui.glyph_button(ctl(0.0), "\u{E892}", 15.0, None) {
+            if ui.glyph_button(ctl(0.0), Icon::SkipBack, 15.0, None) {
                 media::command(Cmd::Prev);
             }
-            let pp = if snap.playing { "\u{E769}" } else { "\u{E768}" };
+            let pp = if snap.playing { Icon::Pause } else { Icon::Play };
             if ui.glyph_button(ctl(1.0), pp, 15.0, None) {
                 media::command(Cmd::Toggle);
             }
-            if ui.glyph_button(ctl(2.0), "\u{E893}", 15.0, None) {
+            if ui.glyph_button(ctl(2.0), Icon::SkipForward, 15.0, None) {
                 media::command(Cmd::Next);
             }
             let tw = cw - 100.0;
@@ -321,7 +322,7 @@ impl Content for ControlCenter {
         let (no_batt, pct, _) = sys::power_status();
         let batt = if no_batt { "Na tomada".to_string() } else { format!("Bateria {pct}%") };
         ui.text(&batt, R::new(x0, lay.footer, 200.0, FOOTER_H), T::ui(11.5).alpha(0.6));
-        let power: [(&str, fn()); 4] = [("\u{E72E}", sys::power_lock), ("\u{E708}", sys::power_sleep), ("\u{E777}", sys::power_restart), ("\u{E7E8}", sys::power_off)];
+        let power: [(Icon, fn()); 4] = [(Icon::Lock, sys::power_lock), (Icon::Moon, sys::power_sleep), (Icon::RotateCcw, sys::power_restart), (Icon::Power, sys::power_off)];
         for (i, (g, f)) in power.into_iter().enumerate() {
             if ui.glyph_button(R::new(W - PAD_X - 32.0 * (4 - i) as f32, lay.footer, 32.0, FOOTER_H), g, 15.0, None) {
                 ui.close.set(true);
@@ -339,8 +340,8 @@ impl Content for ControlCenter {
 impl ControlCenter {
     /// Icon, title over subtitle, a switch on the right; the text opens the settings page.
     #[allow(clippy::too_many_arguments)]
-    fn half(&mut self, ui: &Ui, r: R, glyph: &str, title: &str, sub: &str, on: bool, enabled: bool, page: &str, radio: Option<RadioKind>) {
-        ui.text(glyph, R::new(r.l, r.t, 26.0, r.h()), T::icon(18.0));
+    fn half(&mut self, ui: &Ui, r: R, glyph: Icon, title: &str, sub: &str, on: bool, enabled: bool, page: &str, radio: Option<RadioKind>) {
+        ui.icon(glyph, R::new(r.l, r.t, 26.0, r.h()), T::icon(18.0));
         let sw = R::new(r.r - 38.0, r.t + (r.h() - 20.0) / 2.0, 38.0, 20.0);
         let text = R::new(r.l + 34.0, r.t, r.w() - 34.0 - 46.0, r.h());
         ui.text(title, R { b: r.t + r.h() / 2.0 + 2.0, ..text }, T::ui(13.5).bold());
@@ -387,13 +388,13 @@ impl ControlCenter {
 
     /// Quick toggle: icon (accent when on), label, "Ligado/Desligado".
     #[allow(clippy::too_many_arguments)]
-    fn toggle(&self, ui: &Ui, r: R, glyph: &str, label: &str, on: bool, enabled: bool, accent: Option<(f32, f32, f32)>) -> bool {
+    fn toggle(&self, ui: &Ui, r: R, glyph: Icon, label: &str, on: bool, enabled: bool, accent: Option<(f32, f32, f32)>) -> bool {
         let a = if enabled { 1.0 } else { 0.4 };
         if enabled && ui.hover(r) {
             ui.fill(r, 10.0, white(0x14 as f32 / 255.0));
         }
         let tint = if on { accent.unwrap_or((1.0, 1.0, 1.0)) } else { (1.0, 1.0, 1.0) };
-        ui.text(glyph, R::new(r.l + 4.0, r.t, 26.0, r.h()), T::icon(17.0).rgb(tint).alpha(a));
+        ui.icon(glyph, R::new(r.l + 4.0, r.t, 26.0, r.h()), T::icon(17.0).rgb(tint).alpha(a));
         ui.text(label, R::new(r.l + 38.0, r.t, r.w() - 38.0 - 70.0, r.h()), T::ui(13.0).bold().alpha(a));
         ui.text(if on { "Ligado" } else { "Desligado" }, R::new(r.r - 70.0, r.t, 66.0, r.h()), T::ui(11.5).alpha(0.55 * a).right());
         enabled && ui.click(r)

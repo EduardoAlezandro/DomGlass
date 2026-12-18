@@ -22,6 +22,8 @@ use windows::Win32::Graphics::Direct2D::ID2D1RenderTarget;
 use windows::core::Interface;
 use windows::core::{Result, w};
 
+use crate::lucide::{self, Icon};
+
 /// A BGRA premultiplied picture.
 #[derive(Clone, PartialEq)]
 pub struct Img {
@@ -64,13 +66,12 @@ pub enum Align {
     Right,
 }
 
-/// How a piece of text looks. `icon` picks Segoe Fluent Icons, otherwise Segoe UI Variable Text.
+/// How a piece of text looks (Segoe UI Variable Text), or, for `T::icon`, how a Lucide icon is drawn: its size, colour, opacity and alignment.
 #[derive(Clone, Copy)]
 pub struct T {
     pub size: f32,
     pub weight: i32,
     pub align: Align,
-    pub icon: bool,
     pub alpha: f32,
     pub rgb: (f32, f32, f32),
     pub wrap: bool,
@@ -78,10 +79,10 @@ pub struct T {
 
 impl T {
     pub fn ui(size: f32) -> T {
-        T { size, weight: 400, align: Align::Left, icon: false, alpha: 1.0, rgb: (1.0, 1.0, 1.0), wrap: false }
+        T { size, weight: 400, align: Align::Left, alpha: 1.0, rgb: (1.0, 1.0, 1.0), wrap: false }
     }
     pub fn icon(size: f32) -> T {
-        T { icon: true, align: Align::Center, ..T::ui(size) }
+        T { align: Align::Center, ..T::ui(size) }
     }
     pub fn bold(self) -> T {
         T { weight: 600, ..self }
@@ -123,7 +124,7 @@ fn rgba(rgb: (f32, f32, f32), a: f32) -> D2D1_COLOR_F {
 /// DirectWrite text formats, built once per look.
 pub struct Fonts {
     dw: IDWriteFactory,
-    cache: RefCell<HashMap<(bool, i32, i32, Align, bool), IDWriteTextFormat>>,
+    cache: RefCell<HashMap<(i32, i32, Align, bool), IDWriteTextFormat>>,
 }
 
 impl Fonts {
@@ -133,7 +134,7 @@ impl Fonts {
     }
 
     pub fn get(&self, t: &T) -> Option<IDWriteTextFormat> {
-        let key = (t.icon, t.weight, (t.size * 10.0) as i32, t.align, t.wrap);
+        let key = (t.weight, (t.size * 10.0) as i32, t.align, t.wrap);
         if let Some(f) = self.cache.borrow().get(&key) {
             return Some(f.clone());
         }
@@ -144,8 +145,7 @@ impl Fonts {
 
     fn make(&self, t: &T) -> Result<IDWriteTextFormat> {
         unsafe {
-            let family = if t.icon { w!("Segoe Fluent Icons") } else { w!("Segoe UI Variable Text") };
-            let f = self.dw.CreateTextFormat(family, None, DWRITE_FONT_WEIGHT(t.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, t.size, w!("pt-BR"))?;
+            let f = self.dw.CreateTextFormat(w!("Segoe UI Variable Text"), None, DWRITE_FONT_WEIGHT(t.weight), DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, t.size, w!("pt-BR"))?;
             let al: DWRITE_TEXT_ALIGNMENT = match t.align {
                 Align::Left => DWRITE_TEXT_ALIGNMENT_LEADING,
                 Align::Center => DWRITE_TEXT_ALIGNMENT_CENTER,
@@ -335,12 +335,26 @@ impl<'a> Ui<'a> {
         self.fill(R { b: r.t + 1.0, ..r }, 0.0, white(alpha));
     }
 
-    /// A flat icon button (C#: the "Glass" button style): a glyph, a light plate under the pointer. True when clicked.
-    pub fn glyph_button(&self, r: R, glyph: &str, size: f32, tint: Option<(f32, f32, f32)>) -> bool {
+    /// A Lucide icon of `t.size` DIP in `r`, placed by `t.align` and centered vertically, in `t.rgb` at `t.alpha`.
+    pub fn icon(&self, icon: Icon, r: R, t: T) {
+        let x = match t.align {
+            Align::Left => r.l,
+            Align::Center => r.l + (r.w() - t.size) / 2.0,
+            Align::Right => r.r - t.size,
+        };
+        let sq = D2D_RECT_F { left: self.ox + x, top: self.oy + r.t + (r.h() - t.size) / 2.0, right: self.ox + x + t.size, bottom: self.oy + r.t + (r.h() + t.size) / 2.0 };
+        unsafe {
+            self.brush.SetColor(&rgba(t.rgb, t.alpha));
+            lucide::draw(&self.dc, icon, sq, &self.brush);
+        }
+    }
+
+    /// A flat icon button (C#: the "Glass" button style): an icon, a light plate under the pointer. True when clicked.
+    pub fn glyph_button(&self, r: R, icon: Icon, size: f32, tint: Option<(f32, f32, f32)>) -> bool {
         if self.hover(r) {
             self.fill(r, 10.0, white(0x24 as f32 / 255.0));
         }
-        self.text(glyph, r, T::icon(size).rgb(tint.unwrap_or((1.0, 1.0, 1.0))));
+        self.icon(icon, r, T::icon(size).rgb(tint.unwrap_or((1.0, 1.0, 1.0))));
         self.click(r)
     }
 

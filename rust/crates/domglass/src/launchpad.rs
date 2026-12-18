@@ -13,6 +13,7 @@ use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::UI::WindowsAndMessaging::*;
 
 use crate::dock::HELD;
+use crate::lucide::Icon;
 use crate::search;
 use crate::ui::{self, Align, Panel, R, Style, TextBox, Weight, Win, white};
 
@@ -205,7 +206,7 @@ impl Launchpad {
             let pill = R::new((w - PILL_W) / 2.0, PILL_TOP, PILL_W, PILL_H);
             c.round(pill, 12.0, white(0x1C));
             c.outline(pill, 12.0, white(0x2A), 1.0);
-            c.text("\u{E721}", Style::icons(14.0, Align::Center), R::new(pill.x + 12.0, pill.y, 20.0, PILL_H), white(0xB3));
+            c.icon(Icon::Search, Style::icons(14.0, Align::Center), R::new(pill.x + 12.0, pill.y, 20.0, PILL_H), white(0xB3));
             let f = R::new(pill.x + 44.0, pill.y + 4.0, PILL_W - 56.0, PILL_H - 8.0);
             let style = Style::new(15.0, Weight::Normal, Align::Left);
             if tb.text.is_empty() {

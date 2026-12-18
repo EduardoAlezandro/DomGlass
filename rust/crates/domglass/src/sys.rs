@@ -18,18 +18,18 @@ use windows::Win32::System::Threading::GetSystemTimes;
 use windows::Win32::UI::WindowsAndMessaging::{HWND_BROADCAST, SMTO_ABORTIFHUNG, SendMessageTimeoutW, WM_SETTINGCHANGE};
 use windows::core::{GUID, PCWSTR, w};
 
+use crate::lucide::Icon;
+
 // ---------- pure parts (tested below) ----------
 
-/// Speaker glyph for a level: 0 to 3 waves (C#: TopBar.SoundGlyph).
-pub fn sound_glyph(level: f64) -> &'static str {
+/// Speaker icon for a level: crossed out when silent, one wave, two waves (C#: TopBar.SoundGlyph had four steps; Lucide has three speakers).
+pub fn sound_icon(level: f64) -> Icon {
     if level <= 0.001 {
-        "\u{E74F}"
-    } else if level < 0.34 {
-        "\u{E993}"
-    } else if level < 0.67 {
-        "\u{E994}"
+        Icon::VolumeX
+    } else if level < 0.5 {
+        Icon::Volume1
     } else {
-        "\u{E995}"
+        Icon::Volume2
     }
 }
 
@@ -70,20 +70,20 @@ pub fn net_first(adapters: &[(u32, bool, bool)]) -> Net {
     }
 }
 
-pub fn net_glyph(n: Net) -> &'static str {
+pub fn net_icon(n: Net) -> Icon {
     match n {
-        Net::Wired => "\u{E839}",
-        Net::Wifi => "\u{E701}",
-        Net::Offline => "\u{F384}",
+        Net::Wired => Icon::EthernetPort,
+        Net::Wifi => Icon::Wifi,
+        Net::Offline => Icon::WifiOff,
     }
 }
 
-/// The bar's battery text: empty without a battery, else "73%" and a bolt on the charger (C#: TopBar.Tick).
-pub fn battery_text(no_battery: bool, percent: u8, online: bool) -> String {
+/// The bar's battery text: empty without a battery, else "73%". The bolt on the charger is an icon the bar draws after it (C#: TopBar.Tick).
+pub fn battery_text(no_battery: bool, percent: u8) -> String {
     if no_battery || percent > 100 {
         return String::new();
     }
-    format!("{percent}%{}", if online { "\u{26A1}" } else { "" })
+    format!("{percent}%")
 }
 
 pub fn gb(bytes: u64) -> f64 {
@@ -569,11 +569,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn sound_glyph_has_four_steps() {
-        assert_eq!(sound_glyph(0.0), "\u{E74F}");
-        assert_eq!(sound_glyph(0.2), "\u{E993}");
-        assert_eq!(sound_glyph(0.5), "\u{E994}");
-        assert_eq!(sound_glyph(0.9), "\u{E995}");
+    fn sound_icon_has_three_steps() {
+        assert_eq!(sound_icon(0.0), Icon::VolumeX);
+        assert_eq!(sound_icon(0.2), Icon::Volume1);
+        assert_eq!(sound_icon(0.5), Icon::Volume2);
+        assert_eq!(sound_icon(0.9), Icon::Volume2);
     }
 
     #[test]
@@ -597,10 +597,9 @@ mod tests {
 
     #[test]
     fn battery_text_follows_the_bar() {
-        assert_eq!(battery_text(true, 80, false), "");
-        assert_eq!(battery_text(false, 73, false), "73%");
-        assert_eq!(battery_text(false, 73, true), "73%\u{26A1}");
-        assert_eq!(battery_text(false, 255, true), "");
+        assert_eq!(battery_text(true, 80), "");
+        assert_eq!(battery_text(false, 73), "73%");
+        assert_eq!(battery_text(false, 255), "");
     }
 
     #[test]
