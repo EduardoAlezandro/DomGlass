@@ -19,6 +19,8 @@ public sealed class Settings
     public int GlassOpacity { get; set; } = 10;
     /// Search size (DIP) and zoom per monitor (Key(screen)), remembered when it closes.
     public Dictionary<string, SearchLayout> SearchLayouts { get; set; } = new();
+    /// Dock icon order (exe paths) as the user dragged them; apps not listed go after, in the order they first opened.
+    public List<string> DockOrder { get; set; } = new();
 
     static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "DomGlass", "settings.json");
 

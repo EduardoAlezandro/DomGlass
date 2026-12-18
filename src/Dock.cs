@@ -40,6 +40,10 @@ sealed class Dock : ShellWindow
         surface.ContextMenu = StandardMenu(); // right click on the dock's free space; app icons keep their own menu
         Content = surface;
         All.Add(this);
+        items.AllowDrop = true;
+        items.Background = System.Windows.Media.Brushes.Transparent; // drops land between icons too
+        items.DragOver += (_, e) => { e.Effects = e.Data.GetDataPresent(DataFormats.StringFormat) ? DragDropEffects.Move : DragDropEffects.None; lastNear = DateTime.Now; e.Handled = true; };
+        items.Drop += OnDrop;
         peek.Tick += (_, _) => { peek.Stop(); if (peekAt?.IsMouseOver == true) ShowPreview(peekAt); };
         Closed += (_, _) => { All.Remove(this); peek.Stop(); Previews.Dismiss(); };
         // ponytail: 1s polling of the window list; SetWinEventHook would make it instant.
@@ -93,18 +97,30 @@ sealed class Dock : ShellWindow
         if (!shown) Native.ShowWindow(Hwnd, Native.SW_HIDE);
     }
 
-    /// Pinned apps first (in pin order), then running apps that aren't pinned, each exe once.
-    public static List<(string Exe, bool Pinned)> Groups(IList<string> pinned, IEnumerable<string> runningExes) =>
-        pinned.Distinct(Ci).Select(p => (p, true))
+    /// Pinned apps, then running apps that aren't pinned, each exe once, then placed by `order`:
+    /// listed exes go in that order, the rest keep their place after them. Never by window focus,
+    /// so icons don't jump around when you switch windows.
+    public static List<(string Exe, bool Pinned)> Groups(IList<string> pinned, IEnumerable<string> runningExes, IList<string>? order = null)
+    {
+        var all = pinned.Distinct(Ci).Select(p => (p, true))
             .Concat(runningExes.Where(e => !pinned.Contains(e, Ci)).Distinct(Ci).Select(e => (e, false)))
             .ToList();
+        if (order == null) return all;
+        int Rank(string exe) { for (int i = 0; i < order.Count; i++) if (Ci.Equals(order[i], exe)) return i; return int.MaxValue; }
+        return all.Select((g, i) => (g, i)).OrderBy(x => Rank(x.g.Item1)).ThenBy(x => x.i).Select(x => x.g).ToList();
+    }
+
+    /// Shared by every dock: the saved order plus apps as they first open this session (closing one keeps its slot).
+    static readonly List<string> Order = new(App.Config.DockOrder);
 
     void Refresh(bool force = false)
     {
         if (Hwnd == IntPtr.Zero) return;
         var wins = WindowList.Get(); // apps open on every monitor, not just this one
         var pins = Pins.All();
-        var groups = Groups(pins.Select(p => p.Exe).ToList(), wins.Select(w => w.Exe));
+        foreach (var e in pins.Select(p => p.Exe).Concat(wins.Select(w => w.Exe)))
+            if (!Order.Contains(e, Ci)) Order.Add(e);
+        var groups = Groups(pins.Select(p => p.Exe).ToList(), wins.Select(w => w.Exe), Order);
         var fg = Native.GetForegroundWindow();
 
         var sig = string.Join("|", groups.Select(g => g.Exe)) + "#" + string.Join(",", wins.Select(w => w.Hwnd)) + "#" + fg;
@@ -151,7 +167,9 @@ sealed class Dock : ShellWindow
             ToolTip = wins.Count == 0 ? name : null, // open apps show thumbnails instead
             Style = (Style)Application.Current.Resources["DockItem"],
             Tag = wins,
+            Uid = exe, // the app this icon is, for drag to reorder
         };
+        DragSource(btn);
         btn.Click += (_, _) => { Previews.Dismiss(); Activate(launch, wins); };
         if (wins.Count > 0)
         {
@@ -206,6 +224,41 @@ sealed class Dock : ShellWindow
         var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SlideMs + 50) };
         t.Tick += (_, _) => { t.Stop(); m.PlacementTarget = surface; m.Placement = PlacementMode.Top; m.IsOpen = true; };
         t.Start();
+    }
+
+    // Drag an icon sideways to move it; the new order is saved and shared by every dock.
+    Point? pressAt;
+    void DragSource(Button btn)
+    {
+        btn.PreviewMouseLeftButtonDown += (_, e) => pressAt = e.GetPosition(items);
+        btn.PreviewMouseMove += (_, e) =>
+        {
+            if (pressAt is not Point p || e.LeftButton != System.Windows.Input.MouseButtonState.Pressed) return;
+            var now = e.GetPosition(items);
+            if (Math.Abs(now.X - p.X) < 8 && Math.Abs(now.Y - p.Y) < 8) return;
+            pressAt = null;
+            peek.Stop();
+            Previews.Dismiss();
+            btn.Opacity = 0.35;
+            try { DragDrop.DoDragDrop(btn, btn.Uid, DragDropEffects.Move); }
+            finally { btn.Opacity = 1; }
+        };
+        btn.PreviewMouseLeftButtonUp += (_, _) => pressAt = null;
+    }
+
+    void OnDrop(object sender, DragEventArgs e)
+    {
+        if (e.Data.GetData(DataFormats.StringFormat) is not string exe) return;
+        var apps = items.Children.OfType<Button>().Where(b => !string.IsNullOrEmpty(b.Uid)).ToList();
+        double x = e.GetPosition(items).X;
+        var seq = apps.Select(b => b.Uid).Where(u => !Ci.Equals(u, exe)).ToList();
+        int at = apps.Where(b => !Ci.Equals(b.Uid, exe)).Count(b => b.TranslatePoint(new Point(b.ActualWidth / 2, 0), items).X < x);
+        seq.Insert(at, exe);
+        Order.RemoveAll(o => seq.Contains(o, Ci));
+        Order.InsertRange(0, seq);
+        App.Config.DockOrder = new List<string>(Order);
+        App.Config.Save();
+        foreach (var d in All) d.Refresh(force: true);
     }
 
     /// Last item: rounded accent tile with a 3x3 grid, opens the Launchpad.

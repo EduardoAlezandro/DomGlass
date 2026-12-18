@@ -400,6 +400,12 @@ otas.txt" };
         var g = Dock.Groups(new[] { @"C:\a.exe", @"C:\b.exe" }, new[] { @"c:\B.EXE", @"C:\c.exe", @"C:\c.exe", @"C:\d.exe" });
         bool ok = g.Select(x => x.Exe).SequenceEqual(new[] { @"C:\a.exe", @"C:\b.exe", @"C:\c.exe", @"C:\d.exe" })
                && g.Select(x => x.Pinned).SequenceEqual(new[] { true, true, false, false })
+               // Saved order wins; apps not in it keep their place after; case-insensitive.
+               && Dock.Groups(new[] { "a.exe" }, new[] { "c.exe", "d.exe", "e.exe" }, new[] { "D.exe", "a.exe" })
+                      .Select(x => x.Exe).SequenceEqual(new[] { "d.exe", "a.exe", "c.exe", "e.exe" })
+               // Focus order of the running list doesn't move icons that are already placed.
+               && Dock.Groups(Array.Empty<string>(), new[] { "y.exe", "x.exe" }, new[] { "x.exe", "y.exe" })
+                      .Select(x => x.Exe).SequenceEqual(new[] { "x.exe", "y.exe" })
                && Settings.Shows(null, "k", primary: true) && !Settings.Shows(null, "k", primary: false)
                && Settings.Shows(new() { "k" }, "k", primary: false) && !Settings.Shows(new(), "k", primary: true)
                && AppIndex.Rank(new[] { ("Microsoft Edge", "e"), ("Visual Studio Code", "v"), ("Code Helper", "h") }, "code")

@@ -132,6 +132,7 @@ sealed class SettingsWindow : Window
                 WinKeyOpensSearch = winKey.IsChecked == true,
                 GlassOpacity = (int)glass.Value,
                 SearchLayouts = App.Config.SearchLayouts,
+                DockOrder = App.Config.DockOrder,
             });
             Close();
         }));
