@@ -44,16 +44,13 @@ sealed class Launcher : GlassPopup
         pillRow.Children.Add(lens);
         pillRow.Children.Add(field);
         // The search field sits in its own frosted pill, a step lighter than the panel.
-        var pill = new Border
-        {
-            Child = pillRow, CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(14, 14, 14, 6),
-            Background = new SolidColorBrush(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
-        };
+        // Like the control center: the field sits on the glass itself, a hairline divides it from the results.
+        var pill = new Border { Child = pillRow, Padding = new Thickness(4, 14, 4, 12), Margin = new Thickness(18, 4, 18, 0) };
+        var topLine = Hairline(new Thickness(18, 0, 18, 8));
 
         list = new ListBox
         {
-            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Margin = new Thickness(8, 0, 8, 0),
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Margin = new Thickness(12, 0, 12, 0),
             ItemsSource = results,
             ItemTemplate = (DataTemplate)Application.Current.Resources["ResultTemplate"],
             ItemContainerStyle = (Style)Application.Current.Resources["ResultItem"],
@@ -63,18 +60,22 @@ sealed class Launcher : GlassPopup
         VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel); // smooth scrolling instead of item jumps
         SmoothScroll.AttachTo(list);
 
-        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 20, 12), Opacity = 0.75 };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 10, 18, 14), Opacity = 0.75 };
         footer.Children.Add(KeyHint("↵", "Abrir"));
         footer.Children.Add(KeyHint("Ctrl ↵", "Mostrar na pasta"));
         footer.Children.Add(KeyHint("Esc", "Fechar"));
 
+        var bottom = new StackPanel { Children = { Hairline(new Thickness(18, 4, 18, 0)), footer } };
         var root = new DockPanel();
         DockPanel.SetDock(pill, System.Windows.Controls.Dock.Top);
-        DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
+        DockPanel.SetDock(topLine, System.Windows.Controls.Dock.Top);
+        DockPanel.SetDock(bottom, System.Windows.Controls.Dock.Bottom);
         root.Children.Add(pill);
-        root.Children.Add(footer);
+        root.Children.Add(topLine);
+        root.Children.Add(bottom);
         root.Children.Add(list);
-        Content = ShellWindow.Surface(root);
+        GlassTint = 0; // fully clear glass: only the blur of what is behind
+        Content = ShellWindow.Surface(root, 18, clear: true);
 
         box.TextChanged += (_, _) =>
         {
@@ -106,6 +107,8 @@ sealed class Launcher : GlassPopup
                 OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
         };
     }
+
+    static Border Hairline(Thickness margin) => new() { Height = 1, Margin = margin, Background = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)) };
 
     static UIElement KeyHint(string key, string label)
     {

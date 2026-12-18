@@ -21,15 +21,16 @@ abstract class ShellWindow : Window
     static readonly Brush Highlight = White(0x10, 0x00, diagonal: false, end: 0.5); // soft light on the upper half
 
     /// The glass surface. Radius 8 matches DWM's rounded window corners so no backdrop leaks past the rim.
-    internal static Border Surface(UIElement child, double radius = 8)
+    /// clear: no milky fill or top sheen, just the blur and the rim.
+    internal static Border Surface(UIElement child, double radius = 8, bool clear = false)
     {
         var layers = new Grid();
-        layers.Children.Add(new Border { CornerRadius = new CornerRadius(radius - 1), Background = Highlight });
+        if (!clear) layers.Children.Add(new Border { CornerRadius = new CornerRadius(radius - 1), Background = Highlight });
         layers.Children.Add(child);
         return new Border
         {
             Child = layers, CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1),
-            Background = Frost, BorderBrush = Rim,
+            Background = clear ? Brushes.Transparent : Frost, BorderBrush = Rim,
         };
     }
 
@@ -171,6 +172,8 @@ abstract class GlassPopup : Window
     protected IntPtr Hwnd;
     /// Popups that hand focus to another app's menu (tray) close by their own rule instead.
     protected bool StayOnDeactivate;
+    /// Per-popup glass tint (null = user setting, 0 = fully clear).
+    protected int? GlassTint;
 
     protected GlassPopup()
     {
@@ -190,7 +193,7 @@ abstract class GlassPopup : Window
             HwndSource.FromHwnd(Hwnd).CompositionTarget.BackgroundColor = Colors.Transparent;
             var ex = (long)Native.GetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE);
             Native.SetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
-            Native.ApplyGlass(Hwnd);
+            Native.ApplyGlass(Hwnd, GlassTint);
         };
         new WindowInteropHelper(this).EnsureHandle();
     }
@@ -206,7 +209,7 @@ abstract class GlassPopup : Window
     /// Show at a physical-pixel rect and take keyboard focus.
     protected void ShowAt(int x, int y, int w, int h)
     {
-        Native.ApplyGlass(Hwnd); // picks up a changed glass strength
+        Native.ApplyGlass(Hwnd, GlassTint); // picks up a changed glass strength
         Native.SetWindowPos(Hwnd, IntPtr.Zero, x, y, w, h, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
         Show();
         Activate();

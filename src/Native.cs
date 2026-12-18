@@ -69,7 +69,8 @@ static class Native
     /// Real glass: blur of what's behind with a barely-there dark tint (strength = Settings.GlassOpacity),
     /// instead of the system acrylic, which is too opaque and grey. Plus rounded corners.
     // ponytail: SetWindowCompositionAttribute is undocumented (same API TranslucentTB uses); if a Windows build breaks it, switch back to DWMWA_SYSTEMBACKDROP_TYPE = 3.
-    public static void ApplyGlass(IntPtr h)
+    /// tint: dark tint 0–90 %, default = the user setting. 0 = pure blur (alpha 1: some builds drop the blur at exactly 0).
+    public static void ApplyGlass(IntPtr h, int? tint = null)
     {
         int on = 1, round = 2, none = 1;
         DwmSetWindowAttribute(h, 20, ref on, 4);    // DWMWA_USE_IMMERSIVE_DARK_MODE
@@ -78,7 +79,7 @@ static class Native
         var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         DwmExtendFrameIntoClientArea(h, ref m);
 
-        uint alpha = (uint)Math.Clamp(App.Config.GlassOpacity * 255 / 100, 0, 255);
+        uint alpha = (uint)Math.Clamp((tint ?? App.Config.GlassOpacity) * 255 / 100, 1, 255);
         var accent = new ACCENT_POLICY { State = 4, Flags = 2, Gradient = alpha << 24 | 0x1A1210 }; // ACRYLICBLURBEHIND, tint AABBGGRR: deep blue-black, like the reference glass
         int size = Marshal.SizeOf<ACCENT_POLICY>();
         var ptr = Marshal.AllocHGlobal(size);
