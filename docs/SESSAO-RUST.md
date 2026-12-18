@@ -65,3 +65,41 @@ Backup do settings.json antes do primeiro uso real: `%APPDATA%\DomGlass\settings
 ## Próximo passo
 Terminar a TopBar (menu ≡, bandeja, mídia, som/rede, sino) e depois o Dock. Medir a RAM a cada peça. Ainda não
 medido: quanto dos 84 MB é o motor do vidro (D3D + captura). Para saber, rodar uma vez sem `rf_glass::attach`.
+
+
+## Passagem detalhada (2026-12-18, noite) — LER PRIMEIRO se o contexto acabou
+O Eduardo foi dormir (24 h acordado) e deu liberdade total. Pedidos, em ordem de prioridade dele:
+1. **Animações bem feitas em tudo** (prioridade número 1): app abrindo/fechando/minimizando a partir do dock (ida e volta,
+   tipo "genie"/escala do Mac), dock subindo/descendo com mola, transições de tela (busca, Launchpad, painéis, explorer,
+   troca de filtro/pasta), hover, seleção que desliza, rolagem com inércia. Seguir o vsync do monitor (120/144 Hz), curvas de
+   mola estilo iOS, nunca salto. Hoje o dock usa timer de 16 ms + ease-out cúbico (dock.rs `slide`/`step`): trocar por vsync
+   (DCompositionWaitForCompositorClock ou DwmFlush numa thread) e mola.
+2. **Ícones Lucide** (https://lucide.dev, ISC) em todo ícone de UI, traço fino e delicado. Memória: `icones-lucide`.
+3. **Explorer próprio** no estilo visual da busca (vidro, lista, painel de detalhes, Lucide): barra lateral (Favoritos,
+   Discos, Recentes), abas, caminho clicável, lista/ícones/colunas, Quick Look no espaço, busca na pasta, copiar/mover/
+   renomear/lixeira; abre pelo dock, pela busca ("abrir local") e pelo ≡. Referência de listagem: `D:\Projetos\rustyfiles-ref`
+   (MIT, copiar com crédito); WacOS só visual.
+4. **Busca estilo Spotlight**: filtros (Tudo, Apps, Arquivos, Pastas, Documentos, Imagens, Configurações; data; local),
+   atalhos para trocar filtro, grupos por categoria, melhor resultado no topo, prévia maior.
+5. **Auditoria geral** do app e melhorar tudo (pode adicionar funções): menus de vidro no lugar dos nativos (ponytail em
+   dock.rs/bar.rs), tooltips, consistência de espaçamento/fonte, bugs, RAM (Rust 160–310 MB vs C# 126 MB hoje: investigar).
+6. Ao final: testes, release, prints no secundário, **deixar aberto no monitor principal** e relatório.
+
+### Estado em 2026-12-18 ~noite
+- Branch `rust-barra` (solo, push no origin). Último commit: `99060cc`.
+- Rodando no principal: `rust\target\release\domglass.exe --tray-host` (modo normal: esconde a barra do Windows, tecla Win,
+  settings reais `%APPDATA%\DomGlass\settings.json`, backup em `settings.backup-antes-rust-2026-12-18.json`). O DomGlass C#
+  não está rodando. Para trocar o exe: `domglass.exe --exit`, compilar, abrir de novo com `--tray-host`.
+- Worktree do agente Lucide: `.claude\worktrees\agent-aafd12f8e48038170` (branch `worktree-agent-aafd12f8e48038170`), parou
+  no limite da API com o trabalho SEM commit: `lucide.rs`, `lucide_icons.rs`, `lucide_sheet.rs`, `rust/tools/`,
+  `LICENSE-lucide` e 13 arquivos editados. Terminar, conferir a grade PNG, commitar e fazer merge.
+- Módulos (rust/crates/domglass/src): main/app/ipc (ciclo de vida, instância única, --exit/--open/--selftest), bar+topbar
+  (barra), draw (helpers de desenho do topo), ui (helpers do dock/busca: Win, TextBox, popup), dock (+fullscreen.rs: some com
+  jogo em tela cheia), previews (miniaturas DWM), launcher/search/fileindex (busca + índice), launchpad, settings/
+  settings_win, winkey (hook Win), tray (host da bandeja, `--tray-host`), control/sys/media (central), notif, panel, actions,
+  winlist, logic (lógica pura + testes). 99 testes.
+- Compilar: `%TEMP%\dg-cargo.cmd build --release -p domglass` (vcvars + cargo). Testes: `... test -p domglass`.
+- Testar SEMPRE no secundário (836,-1080 1920x1080): `--monitor 1500,-500 --seconds N [--dock-shown] [--no-index]` com
+  `DOMGLASS_CONFIG_DIR=%TEMP%\dg-smoke-cfg`; fundo de teste `%TEMP%\fundo.ps1` (print do WacOS). Precisa fechar a instância
+  do principal antes (mutex), e reabrir depois. Nunca mouse/teclado simulado.
+- Regras: respostas em português; commits com `Co-Authored-By`; agentes Sonnet em worktree isolado (o usuário pediu Sonnet).
