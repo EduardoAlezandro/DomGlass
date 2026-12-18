@@ -79,7 +79,7 @@ static class Native
         DwmExtendFrameIntoClientArea(h, ref m);
 
         uint alpha = (uint)Math.Clamp(App.Config.GlassOpacity * 255 / 100, 0, 255);
-        var accent = new ACCENT_POLICY { State = 4, Flags = 2, Gradient = alpha << 24 | 0x120A0A }; // ACRYLICBLURBEHIND, tint AABBGGRR
+        var accent = new ACCENT_POLICY { State = 4, Flags = 2, Gradient = alpha << 24 | 0x3A2C2A }; // ACRYLICBLURBEHIND, tint AABBGGRR: slate grey-blue, so the frost shows even over black
         int size = Marshal.SizeOf<ACCENT_POLICY>();
         var ptr = Marshal.AllocHGlobal(size);
         try

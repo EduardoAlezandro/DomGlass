@@ -15,19 +15,32 @@ abstract class ShellWindow : Window
     protected double Scale = 1;
     uint callbackMsg;
 
-    static readonly Brush Sheen = WhiteFade(0x22, 0x06);    // light catching the top of the glass
-    static readonly Brush EdgeLight = WhiteFade(0x55, 0x10); // thin bright rim, strongest on top
+    // Frosted glass, iOS style, over the blurred backdrop:
+    static readonly Brush Frost = White(0x30, 0x10, diagonal: true);   // milky frost, brighter top-left
+    static readonly Brush Rim = White(0xB0, 0x18, diagonal: true);     // specular edge: bright top-left, fading bottom-right
+    static readonly Brush Highlight = White(0x24, 0x00, diagonal: false, end: 0.55); // soft light on the upper half
 
-    /// The glass surface laid over the blurred backdrop: faint sheen + bright rim, no grey fill.
-    internal static Border Surface(UIElement child, double radius = 8) => new()
+    /// The glass surface. Radius 8 matches DWM's rounded window corners so no backdrop leaks past the rim.
+    internal static Border Surface(UIElement child, double radius = 8)
     {
-        Child = child, CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1),
-        Background = Sheen, BorderBrush = EdgeLight,
-    };
+        var layers = new Grid();
+        layers.Children.Add(new Border { CornerRadius = new CornerRadius(radius - 1), Background = Highlight });
+        layers.Children.Add(child);
+        return new Border
+        {
+            Child = layers, CornerRadius = new CornerRadius(radius), BorderThickness = new Thickness(1),
+            Background = Frost, BorderBrush = Rim,
+        };
+    }
 
-    static Brush WhiteFade(byte top, byte bottom)
+    static Brush White(byte from, byte to, bool diagonal, double end = 1)
     {
-        var b = new LinearGradientBrush(Color.FromArgb(top, 255, 255, 255), Color.FromArgb(bottom, 255, 255, 255), 90);
+        var b = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0),
+            EndPoint = diagonal ? new Point(1, 1) : new Point(0, 1),
+            GradientStops = { new(Color.FromArgb(from, 255, 255, 255), 0), new(Color.FromArgb(to, 255, 255, 255), end) },
+        };
         b.Freeze();
         return b;
     }
@@ -75,11 +88,28 @@ abstract class ShellWindow : Window
         src.AddHook(WndProc);
         Native.ApplyGlass(Hwnd);
 
+        if (!ReservesSpace)
+        {
+            Place(Strip());
+            return;
+        }
         callbackMsg = Native.RegisterWindowMessage("Vitral.AppBar");
         var abd = Native.NewAbd(Hwnd);
         abd.uCallbackMessage = callbackMsg;
         Native.SHAppBarMessage(Native.ABM_NEW, ref abd);
         Reposition();
+    }
+
+    /// false = floats over windows (auto-hide dock) instead of pushing maximized windows away.
+    protected virtual bool ReservesSpace => true;
+
+    /// The edge strip this window lives in, in physical pixels.
+    Native.RECT Strip()
+    {
+        var b = Screen.Bounds;
+        int t = (int)Math.Round(ThicknessDip * Scale);
+        bool top = Edge == Native.ABE_TOP;
+        return new Native.RECT { Left = b.Left, Right = b.Right, Top = top ? b.Top : b.Bottom - t, Bottom = top ? b.Top + t : b.Bottom };
     }
 
     void Reposition()
@@ -104,7 +134,7 @@ abstract class ShellWindow : Window
 
     protected override void OnClosed(EventArgs e)
     {
-        if (Hwnd != IntPtr.Zero)
+        if (Hwnd != IntPtr.Zero && ReservesSpace)
         {
             var abd = Native.NewAbd(Hwnd);
             Native.SHAppBarMessage(Native.ABM_REMOVE, ref abd);

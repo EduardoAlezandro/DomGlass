@@ -1,4 +1,4 @@
-using System.Diagnostics;
+﻿using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -17,18 +17,66 @@ sealed class Dock : ShellWindow
     Native.RECT reserved;
     string signature = "";
 
+    // Auto-hide: the dock floats over windows and slides up when the mouse touches the bottom edge.
+    readonly DispatcherTimer hover = new() { Interval = TimeSpan.FromMilliseconds(80) };
+    readonly DispatcherTimer anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
+    const int Frames = 10;
+    bool shown = true;
+    int dockX, dockW, dockH, shownY, hiddenY, curY, fromY, toY, frame;
+    DateTime lastNear = DateTime.Now;
+
     public Dock(Forms.Screen screen) : base(screen)
     {
         Content = Surface(items);
         // ponytail: 1s polling of the window list; SetWinEventHook would make it instant.
         timer.Tick += (_, _) => Refresh();
         timer.Start();
-        Closed += (_, _) => timer.Stop();
+        // ponytail: 80 ms cursor polling (one GetCursorPos) drives auto-hide; a low-level mouse hook would be event-driven.
+        hover.Tick += (_, _) => Hover();
+        anim.Tick += (_, _) => Step();
+        Loaded += (_, _) => hover.Start(); // shows briefly at start, then tucks away
+        Closed += (_, _) => { timer.Stop(); hover.Stop(); anim.Stop(); };
     }
 
     protected override uint Edge => Native.ABE_BOTTOM;
     protected override double ThicknessDip => DockHeight + Gap * 2;
+    protected override bool ReservesSpace => false;
     protected override void Place(Native.RECT r) { reserved = r; Refresh(force: true); }
+
+    void Hover()
+    {
+        var p = Forms.Cursor.Position;
+        var b = Screen.Bounds;
+        bool onScreen = p.X >= b.Left && p.X < b.Right && p.Y >= b.Top && p.Y < b.Bottom;
+        bool atEdge = onScreen && p.Y >= b.Bottom - 2;
+        bool overDock = onScreen && shown && p.X >= dockX - 24 && p.X <= dockX + dockW + 24 && p.Y >= shownY - 24;
+        bool menuOpen = items.Children.OfType<Button>().Any(x => x.ContextMenu?.IsOpen == true);
+        if (atEdge || overDock || menuOpen) lastNear = DateTime.Now;
+
+        if (!shown && atEdge) Slide(true);
+        else if (shown && (DateTime.Now - lastNear).TotalMilliseconds > 700) Slide(false);
+    }
+
+    void Slide(bool show)
+    {
+        shown = show;
+        fromY = curY;
+        toY = show ? shownY : hiddenY;
+        frame = 0;
+        if (show) Native.ShowWindow(Hwnd, 4); // SW_SHOWNOACTIVATE
+        anim.Start();
+    }
+
+    void Step()
+    {
+        frame++;
+        double t = 1 - Math.Pow(1 - frame / (double)Frames, 3); // ease-out
+        curY = (int)Math.Round(fromY + (toY - fromY) * t);
+        MoveTo(dockX, curY, dockW, dockH);
+        if (frame < Frames) return;
+        anim.Stop();
+        if (!shown) Native.ShowWindow(Hwnd, Native.SW_HIDE);
+    }
 
     /// Pinned apps first (in pin order), then running apps that aren't pinned, each exe once.
     public static List<(string Exe, bool Pinned)> Groups(IList<string> pinned, IEnumerable<string> runningExes) =>
@@ -53,9 +101,14 @@ sealed class Dock : ShellWindow
             items.Children.Add(Item(exe, pinned, wins.Where(w => Ci.Equals(w.Exe, exe)).ToList(), fg));
 
         items.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        int w = (int)Math.Ceiling((items.DesiredSize.Width + 12) * Scale);
-        int h = (int)Math.Round(DockHeight * Scale), gap = (int)Math.Round(Gap * Scale);
-        MoveTo((reserved.Left + reserved.Right - w) / 2, reserved.Bottom - h - gap, w, h);
+        dockW = (int)Math.Ceiling((items.DesiredSize.Width + 12) * Scale);
+        dockH = (int)Math.Round(DockHeight * Scale);
+        dockX = (reserved.Left + reserved.Right - dockW) / 2;
+        shownY = reserved.Bottom - dockH - (int)Math.Round(Gap * Scale);
+        hiddenY = reserved.Bottom; // just below this screen's edge, then the window is hidden
+        if (anim.IsEnabled) return;
+        curY = shown ? shownY : hiddenY;
+        MoveTo(dockX, curY, dockW, dockH);
     }
 
     UIElement Item(string exe, bool pinned, List<AppWindow> wins, IntPtr fg)
@@ -93,7 +146,7 @@ sealed class Dock : ShellWindow
         var fg = Native.GetForegroundWindow();
         int i = wins.FindIndex(x => x.Hwnd == fg);
         if (i >= 0 && wins.Count == 1) { Native.ShowWindow(fg, Native.SW_MINIMIZE); return; }
-        var next = wins[(i + 1) % wins.Count].Hwnd; // not focused → first window; focused → cycle
+        var next = wins[(i + 1) % wins.Count].Hwnd; // not focused â†’ first window; focused â†’ cycle
         if (Native.IsIconic(next)) Native.ShowWindow(next, Native.SW_RESTORE);
         Native.SetForegroundWindow(next);
     }
