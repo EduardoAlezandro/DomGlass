@@ -60,6 +60,8 @@ struct Drag {
 pub struct Dock {
     hwnd: HWND,
     monitor: Rect,
+    /// Hidden while an app is in full screen on this monitor (fullscreen.rs).
+    game: bool,
     scale: f32,
     fixed: bool,
     gfx: Gfx,
@@ -149,6 +151,7 @@ impl Dock {
         let mut d = Dock {
             hwnd,
             monitor,
+            game: false,
             scale,
             fixed,
             gfx,
@@ -175,7 +178,10 @@ impl Dock {
             log::warn!("dock: rf-glass did not attach, dock has no glass");
         }
         unsafe {
-            let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            // (a full-screen app already in front: refresh() hid it; stay hidden)
+            if !d.game {
+                let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
+            }
             // the timer also drives the previews; a fixed dock (tests) only skips the hiding
             SetTimer(Some(hwnd), HOVER_TIMER, 80, None);
         }
@@ -195,7 +201,28 @@ impl Dock {
     }
 
     /// The window list and the pins (C#: Dock.Refresh, twice a second): redraws only when something on the dock changed.
+    /// Steps aside while an app is in full screen on this monitor; comes back as it was (shown or tucked away).
+    /// Returns true while the dock is out of the way.
+    fn game_check(&mut self) -> bool {
+        let game = crate::fullscreen::covered(self.monitor);
+        if game != self.game {
+            self.game = game;
+            unsafe {
+                if game {
+                    let _ = ShowWindow(self.hwnd, SW_HIDE);
+                } else if self.shown {
+                    let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
+                    rf_glass::shown(self.hwnd.0 as isize);
+                }
+            }
+        }
+        game
+    }
+
     pub fn refresh(&mut self) {
+        if self.game_check() {
+            return;
+        }
         let wins = winlist::windows();
         let pins = winlist::all_pins();
         let pinned: Vec<String> = pins.iter().map(|p| p.exe.clone()).collect();
@@ -451,6 +478,9 @@ impl Dock {
     /// Every 80 ms (C#: Dock.Hover): bottom edge or dock under pointer keeps it up; 700 ms away tucks it; resting on an icon
     /// shows its windows.
     fn hover(&mut self) {
+        if self.game_check() {
+            return;
+        }
         let mut p = POINT::default();
         unsafe {
             let _ = GetCursorPos(&mut p);

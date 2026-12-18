@@ -68,6 +68,8 @@ struct Shown {
 pub struct Bar {
     pub hwnd: HWND,
     monitor: Rect,
+    /// Hidden while an app is in full screen on this monitor (fullscreen.rs).
+    game: bool,
     hmon: HMONITOR,
     scale: f32,
     size: (u32, u32),
@@ -202,6 +204,7 @@ impl Bar {
         let mut bar = Bar {
             hwnd,
             monitor,
+            game: false,
             hmon,
             scale,
             size: (0, 0),
@@ -275,6 +278,20 @@ impl Bar {
 
     /// Every 500 ms (C#: TopBar.Tick): clock, title, battery, volume, network, notifications badge, now playing.
     pub fn tick(&mut self) {
+        let game = crate::fullscreen::covered(self.monitor);
+        if game != self.game {
+            self.game = game;
+            unsafe {
+                let _ = ShowWindow(self.hwnd, if game { SW_HIDE } else { SW_SHOWNOACTIVATE });
+            }
+            if !game {
+                rf_glass::shown(self.hwnd.0 as isize);
+            }
+            log::info!("bar: full-screen app {}", if game { "in front, bar hidden" } else { "gone, bar back" });
+        }
+        if game {
+            return;
+        }
         if self.n % 4 == 0 {
             sys::volume_reload(); // the default output may change (headset, USB)
         }

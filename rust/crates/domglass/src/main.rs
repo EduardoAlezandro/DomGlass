@@ -20,6 +20,7 @@ mod bar;
 mod control;
 mod dock;
 mod fileindex;
+mod fullscreen;
 mod icons;
 mod ipc;
 mod launchpad;
