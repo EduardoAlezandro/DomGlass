@@ -632,31 +632,34 @@ fn run(act: Act, hwnd: HWND) {
     refresh_all();
 }
 
-/// The standard menu (C#: ShellWindow.StandardMenu): Task Manager, search, Launchpad, the two settings and quit.
-// ponytail: a native Win32 menu: no glyph beside each item (the C# one had them) and it follows the system theme, not the glass. A menu
-// popup of our own over `panel` would fix both.
-fn run_menu(hwnd: HWND, x: i32, y: i32) {
-    const ITEMS: [(u32, PCWSTR); 6] = [
-        (1, w!("Gerenciador de Tarefas")),
-        (2, w!("Pesquisar")),
-        (3, w!("Launchpad")),
-        (4, w!("Configurações do Windows")),
-        (5, w!("Configurações do DomGlass")),
-        (6, w!("Sair do DomGlass")),
+/// `--open menu`: the standard menu at the left end of the first bar, as its button opens it.
+pub fn menu_demo() {
+    let at = try_bars(|v| v.first().map(|b| unsafe {
+        let mut r = RECT::default();
+        let _ = GetWindowRect(b.hwnd, &mut r);
+        (b.hwnd, r.left + 8, r.bottom + 4)
+    }))
+    .flatten();
+    if let Some((h, x, y)) = at {
+        run_menu(h, x, y);
+    }
+}
+
+/// The standard menu (C#: ShellWindow.StandardMenu): Task Manager, search, Launchpad, the two settings and quit. In glass (menu.rs).
+fn run_menu(_hwnd: HWND, x: i32, y: i32) {
+    use crate::lucide::Icon;
+    use crate::menu::{item, sep};
+    let items = vec![
+        item(1, "Gerenciador de Tarefas", Some(Icon::Activity)),
+        item(2, "Pesquisar", Some(Icon::Search)),
+        item(3, "Launchpad", Some(Icon::LayoutGrid)),
+        sep(),
+        item(4, "Configurações do Windows", Some(Icon::Monitor)),
+        item(5, "Configurações do DomGlass", Some(Icon::Settings)),
+        item(6, "Sair do DomGlass", Some(Icon::LogOut)),
     ];
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        for (id, text) in ITEMS {
-            if id == 4 {
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-            }
-            let _ = AppendMenuW(menu, MF_STRING, id as usize, text);
-        }
-        // a menu only closes by itself when its owner is the foreground window
-        let _ = SetForegroundWindow(hwnd);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_LEFTALIGN | TPM_TOPALIGN, x, y, Some(0), hwnd, None);
-        let _ = DestroyMenu(menu);
-        match cmd.0 {
+        match crate::menu::pick((x, y), crate::menu::Corner::TopLeft, items).unwrap_or(0) {
             1 => sys::launch("taskmgr.exe"),
             2 => actions::open_search(),
             3 => actions::open_launchpad(),

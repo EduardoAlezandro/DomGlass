@@ -817,51 +817,49 @@ const ID_OWN: usize = 14;
 const ID_QUIT: usize = 15;
 
 /// Shows the menu at the pointer and runs the choice. Called with no borrow of `DOCKS` held: the menu loop pumps messages.
-// ponytail: the Win32 menu, not the glass one of the C#; draw it with ui::Win when it must match.
 fn context_menu(hwnd: HWND, target: Target) {
+    use crate::menu::{self, disabled, item, sep};
     unsafe {
-        let Ok(menu) = CreatePopupMenu() else { return };
-        let add = |id: usize, text: &str, flags: MENU_ITEM_FLAGS| {
-            let _ = AppendMenuW(menu, MF_STRING | flags, id, &HSTRING::from(text));
-        };
+        let mut items = Vec::new();
         match &target {
             Target::App { exe, launch, wins, from_taskbar, pinned } => {
-                if *from_taskbar {
-                    add(ID_PIN, "Fixado na barra do Windows", MF_GRAYED);
+                items.push(if *from_taskbar {
+                    disabled(ID_PIN, "Fixado na barra do Windows", Some(Icon::Pin))
                 } else if *pinned {
-                    add(ID_PIN, "Desafixar do dock", MF_ENABLED);
+                    item(ID_PIN, "Desafixar do dock", Some(Icon::PinOff))
                 } else {
-                    add(ID_PIN, "Fixar no dock", MF_ENABLED);
-                }
+                    item(ID_PIN, "Fixar no dock", Some(Icon::Pin))
+                });
                 let can_launch = std::path::Path::new(launch).exists() || std::path::Path::new(exe).exists();
-                add(ID_NEW, "Nova janela", if can_launch { MF_ENABLED } else { MF_GRAYED });
+                items.push(if can_launch { item(ID_NEW, "Nova janela", Some(Icon::AppWindow)) } else { disabled(ID_NEW, "Nova janela", Some(Icon::AppWindow)) });
                 match wins.len() {
                     0 => {}
-                    1 => add(ID_CLOSE, "Fechar janela", MF_ENABLED),
-                    _ => add(ID_CLOSE, "Fechar todas as janelas", MF_ENABLED),
+                    1 => items.extend([sep(), item(ID_CLOSE, "Fechar janela", Some(Icon::X))]),
+                    _ => items.extend([sep(), item(ID_CLOSE, "Fechar todas as janelas", Some(Icon::X))]),
                 }
             }
             Target::Empty => {
-                add(ID_TASKMGR, "Gerenciador de Tarefas", MF_ENABLED);
-                add(ID_SEARCH, "Pesquisar", MF_ENABLED);
-                add(ID_LAUNCHPAD, "Launchpad", MF_ENABLED);
-                let _ = AppendMenuW(menu, MF_SEPARATOR, 0, PCWSTR::null());
-                add(ID_WINSET, "Configurações do Windows", MF_ENABLED);
-                add(ID_OWN, "Configurações do DomGlass", MF_ENABLED);
-                add(ID_QUIT, "Sair do DomGlass", MF_ENABLED);
+                items.extend([
+                    item(ID_TASKMGR, "Gerenciador de Tarefas", Some(Icon::Activity)),
+                    item(ID_SEARCH, "Pesquisar", Some(Icon::Search)),
+                    item(ID_LAUNCHPAD, "Launchpad", Some(Icon::LayoutGrid)),
+                    sep(),
+                    item(ID_WINSET, "Configurações do Windows", Some(Icon::Monitor)),
+                    item(ID_OWN, "Configurações do DomGlass", Some(Icon::Settings)),
+                    item(ID_QUIT, "Sair do DomGlass", Some(Icon::LogOut)),
+                ]);
             }
         }
         let mut pt = POINT::default();
         let _ = GetCursorPos(&mut pt);
-        let _ = SetForegroundWindow(hwnd); // a menu closes on a click outside only when its owner is in front
         MENU.store(true, Ordering::Relaxed);
-        let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTBUTTON | TPM_BOTTOMALIGN, pt.x, pt.y, Some(0), hwnd, None);
+        crate::tip::hide();
+        let cmd = menu::pick((pt.x, pt.y - 6), menu::Corner::BottomLeft, items).unwrap_or(0);
         MENU.store(false, Ordering::Relaxed);
-        let _ = DestroyMenu(menu);
         let run = |file: &str| {
             ShellExecuteW(None, w!("open"), &HSTRING::from(file), None, None, SW_SHOWNORMAL);
         };
-        match (cmd.0 as usize, target) {
+        match (cmd, target) {
             (ID_PIN, Target::App { exe, .. }) => {
                 settings::update(|s| match s.pinned.iter().position(|p| p.eq_ignore_ascii_case(&exe)) {
                     Some(i) => {

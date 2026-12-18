@@ -18,9 +18,9 @@ LUCIDE_VERSION = "1.94.0"
 # Every icon the shell draws (kebab-case Lucide names). Keep sorted.
 NAMES = sorted(
     """
-    bell bluetooth calculator check chevron-down chevron-up coffee contrast ethernet-port layout-grid lock menu monitor moon
-    music-2 pause plane play power rotate-ccw search settings skip-back skip-forward sun volume-1 volume-2 volume-x wifi
-    wifi-off x zap
+    activity app-window bell bluetooth calculator check chevron-down chevron-up coffee contrast ethernet-port layout-grid lock
+    log-out menu monitor moon music-2 pause pin pin-off plane play power rotate-ccw search settings skip-back skip-forward sun
+    volume-1 volume-2 volume-x wifi wifi-off x zap
     """.split()
 )
 

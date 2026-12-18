@@ -11,7 +11,6 @@ use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1Bitmap1;
 use windows::Win32::Graphics::Gdi::ScreenToClient;
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::PCWSTR;
 
 use crate::anim::{self, Clock, Spring};
 use crate::dock::HELD;
@@ -574,19 +573,24 @@ impl Launcher {
     }
 
     fn power_menu(&mut self, anchor: R) {
-        let ids: [(&str, usize); 4] = [("Bloquear", 1), ("Suspender", 2), ("Reiniciar", 3), ("Desligar", 4)];
+        use crate::menu::item;
+        let items = vec![
+            item(1, "Bloquear", Some(Icon::Lock)),
+            item(2, "Suspender", Some(Icon::Moon)),
+            item(3, "Reiniciar", Some(Icon::RotateCcw)),
+            item(4, "Desligar", Some(Icon::Power)),
+        ];
         unsafe {
-            let Ok(menu) = CreatePopupMenu() else { return };
-            for (t, id) in ids {
-                let text: Vec<u16> = t.encode_utf16().chain(std::iter::once(0)).collect();
-                let _ = AppendMenuW(menu, MF_STRING, id, PCWSTR(text.as_ptr()));
-            }
             let s = self.win.scale * self.zoom;
-            let mut p = POINT { x: ((anchor.right()) * s) as i32, y: (anchor.bottom() * s) as i32 };
+            let mut p = POINT { x: ((anchor.right()) * s) as i32, y: (anchor.bottom() * s) as i32 + 4 };
             let _ = windows::Win32::Graphics::Gdi::ClientToScreen(self.win.hwnd, &mut p);
-            let cmd = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_RIGHTALIGN | TPM_TOPALIGN, p.x, p.y, None, self.win.hwnd, None);
-            let _ = DestroyMenu(menu);
-            let (exe, args): (&str, &[&str]) = match cmd.0 {
+            // the menu takes the focus, which would close the search: it closes only if a choice is made
+            let cmd = crate::menu::pick((p.x, p.y), crate::menu::Corner::TopRight, items);
+            if cmd.is_none() {
+                ui::force_foreground(self.win.hwnd);
+                return;
+            }
+            let (exe, args): (&str, &[&str]) = match cmd.unwrap_or(0) {
                 1 => ("rundll32.exe", &["user32.dll,LockWorkStation"]),
                 2 => ("rundll32.exe", &["powrprof.dll,SetSuspendState", "0,1,0"]),
                 3 => ("shutdown.exe", &["/r", "/t", "0"]),

@@ -6,6 +6,8 @@ pub const LUCIDE_VERSION: &str = "1.94.0";
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub enum Icon {
+    Activity,
+    AppWindow,
     Bell,
     Bluetooth,
     Calculator,
@@ -17,11 +19,14 @@ pub enum Icon {
     EthernetPort,
     LayoutGrid,
     Lock,
+    LogOut,
     Menu,
     Monitor,
     Moon,
     Music2,
     Pause,
+    Pin,
+    PinOff,
     Plane,
     Play,
     Power,
@@ -41,6 +46,8 @@ pub enum Icon {
 }
 
 pub const ALL: &[Icon] = &[
+    Icon::Activity,
+    Icon::AppWindow,
     Icon::Bell,
     Icon::Bluetooth,
     Icon::Calculator,
@@ -52,11 +59,14 @@ pub const ALL: &[Icon] = &[
     Icon::EthernetPort,
     Icon::LayoutGrid,
     Icon::Lock,
+    Icon::LogOut,
     Icon::Menu,
     Icon::Monitor,
     Icon::Moon,
     Icon::Music2,
     Icon::Pause,
+    Icon::Pin,
+    Icon::PinOff,
     Icon::Plane,
     Icon::Play,
     Icon::Power,
@@ -79,6 +89,8 @@ impl Icon {
     /// The Lucide name (kebab-case).
     pub const fn name(self) -> &'static str {
         match self {
+            Icon::Activity => "activity",
+            Icon::AppWindow => "app-window",
             Icon::Bell => "bell",
             Icon::Bluetooth => "bluetooth",
             Icon::Calculator => "calculator",
@@ -90,11 +102,14 @@ impl Icon {
             Icon::EthernetPort => "ethernet-port",
             Icon::LayoutGrid => "layout-grid",
             Icon::Lock => "lock",
+            Icon::LogOut => "log-out",
             Icon::Menu => "menu",
             Icon::Monitor => "monitor",
             Icon::Moon => "moon",
             Icon::Music2 => "music-2",
             Icon::Pause => "pause",
+            Icon::Pin => "pin",
+            Icon::PinOff => "pin-off",
             Icon::Plane => "plane",
             Icon::Play => "play",
             Icon::Power => "power",
@@ -117,6 +132,15 @@ impl Icon {
     /// The SVG elements of the 24x24 icon, in drawing order.
     pub const fn elements(self) -> &'static [El] {
         match self {
+            Icon::Activity => &[
+                El::Path("M22 12h-2.48a2 2 0 0 0-1.93 1.46l-2.35 8.36a.25.25 0 0 1-.48 0L9.24 2.18a.25.25 0 0 0-.48 0l-2.35 8.36A2 2 0 0 1 4.49 12H2"),
+            ],
+            Icon::AppWindow => &[
+                El::Rect { x: 2.0, y: 4.0, w: 20.0, h: 16.0, rx: 2.0, ry: 2.0 },
+                El::Path("M14 4v4"),
+                El::Path("M18 4v4"),
+                El::Path("M2 8h20"),
+            ],
             Icon::Bell => &[
                 El::Path("M10.268 21a2 2 0 0 0 3.464 0"),
                 El::Path("M3.262 15.326A1 1 0 0 0 4 17h16a1 1 0 0 0 .74-1.673C19.41 13.956 18 12.499 18 8A6 6 0 0 0 6 8c0 4.499-1.411 5.956-2.738 7.326"),
@@ -172,6 +196,11 @@ impl Icon {
                 El::Rect { x: 3.0, y: 11.0, w: 18.0, h: 11.0, rx: 2.0, ry: 2.0 },
                 El::Path("M7 11V7a5 5 0 0 1 10 0v4"),
             ],
+            Icon::LogOut => &[
+                El::Path("m16 17 5-5-5-5"),
+                El::Path("M21 12H9"),
+                El::Path("M9 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h4"),
+            ],
             Icon::Menu => &[
                 El::Path("M4 5h16"),
                 El::Path("M4 12h16"),
@@ -192,6 +221,16 @@ impl Icon {
             Icon::Pause => &[
                 El::Rect { x: 14.0, y: 3.0, w: 5.0, h: 18.0, rx: 1.0, ry: 1.0 },
                 El::Rect { x: 5.0, y: 3.0, w: 5.0, h: 18.0, rx: 1.0, ry: 1.0 },
+            ],
+            Icon::Pin => &[
+                El::Path("M12 17v5"),
+                El::Path("M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"),
+            ],
+            Icon::PinOff => &[
+                El::Path("M12 17v5"),
+                El::Path("M15 9.34V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H7.89"),
+                El::Path("m2 2 20 20"),
+                El::Path("M9 9v1.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16a1 1 0 0 0 1 1h11"),
             ],
             Icon::Plane => &[
                 El::Path("M17.8 19.2 16 11l3.5-3.5C21 6 21.5 4 21 3c-1-.5-3 0-4.5 1.5L13 8 4.8 6.2c-.5-.1-.9.1-1.1.5l-.3.5c-.2.5-.1 1 .3 1.3L9 12l-2 3H4l-1 1 3 2 2 3 1-1v-3l3-2 3.5 5.3c.3.4.8.5 1.3.3l.5-.2c.4-.3.6-.7.5-1.2"),
