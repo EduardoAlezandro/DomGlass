@@ -18,6 +18,10 @@ public sealed class Result
     /// What opening runs: a path, a shell:AppsFolder\id, or the calculator value.
     public string Target { get; init; } = "";
     public bool IsCalc { get; init; }
+    /// Section title row ("Aplicativos", "Arquivos e pastas"...), not selectable.
+    public bool IsHeader { get; init; }
+    /// The best match, drawn bigger at the top.
+    public bool IsTop { get; init; }
 
     ImageSource? icon;
     bool loaded;
@@ -25,9 +29,49 @@ public sealed class Result
     {
         get
         {
-            if (!loaded) { loaded = true; if (!IsCalc) icon = ShellIcons.Get(Target); }
+            if (!loaded) { loaded = true; if (!IsCalc && !IsHeader) icon = ShellIcons.Get(Target); }
             return icon;
         }
+    }
+
+    public static Result Header(string title) => new() { Title = title, IsHeader = true };
+}
+
+/// Pinned apps = the Windows taskbar's own pins (.lnk) + the ones pinned in Vitral.
+sealed record Pin(string Exe, string Launch, bool FromTaskbar);
+
+static class Pins
+{
+    static readonly string TaskbarDir = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+        @"Microsoft\Internet Explorer\Quick Launch\User Pinned\TaskBar");
+    static DateTime stamp;
+    static List<Pin> taskbar = new();
+
+    public static List<Pin> All()
+    {
+        var list = new List<Pin>(Taskbar());
+        foreach (var p in App.Config.Pinned)
+            if (!list.Any(x => x.Exe.Equals(p, StringComparison.OrdinalIgnoreCase))) list.Add(new Pin(p, p, false));
+        return list;
+    }
+
+    /// Re-read only when the folder changes; resolving shortcuts goes through COM.
+    static List<Pin> Taskbar()
+    {
+        try
+        {
+            if (!Directory.Exists(TaskbarDir)) return taskbar = new();
+            var t = Directory.GetLastWriteTimeUtc(TaskbarDir);
+            if (t == stamp) return taskbar;
+            stamp = t;
+            dynamic shell = Activator.CreateInstance(Type.GetTypeFromProgID("WScript.Shell")!)!;
+            taskbar = Directory.GetFiles(TaskbarDir, "*.lnk")
+                .Select(lnk => (lnk, target: (string)shell.CreateShortcut(lnk).TargetPath))
+                .Where(x => !string.IsNullOrEmpty(x.target))
+                .Select(x => new Pin(x.target, x.lnk, true)).ToList();
+        }
+        catch { /* keep the last good list */ }
+        return taskbar;
     }
 }
 
@@ -88,7 +132,7 @@ static class FileSearch
 {
     static readonly string Es = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), @"Microsoft\WinGet\Links\es.exe");
     const string EverythingExe = @"C:\Program Files\Everything\Everything.exe";
-    static readonly string[] Noise = { @"!path:\AppData\", @"!path:C:\Windows\", @"!path:\.git\", @"!path:\node_modules\", @"!path:\obj\", @"!path:\.vs\",@"!path:\$Recycle.Bin\" };
+    static readonly string[] Noise = { @"!path:\AppData\", @"!path:C:\Windows\", @"!path:\.git\", @"!path:\node_modules\", @"!path:\obj\", @"!path:\.vs\", @"!path:\.omc\", @"!path:\.claude\", @"!path:\$Recycle.Bin\" };
 
     /// Everything's search needs its client running; start it quietly (tray only) if it's installed.
     public static void EnsureEverything()

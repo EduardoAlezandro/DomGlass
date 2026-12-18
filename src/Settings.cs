@@ -16,7 +16,7 @@ public sealed class Settings
     /// Tapping the Windows key opens Vitral's search instead of Start (Ctrl+Esc still opens Start).
     public bool WinKeyOpensSearch { get; set; } = true;
     /// Dark tint over the blur, 0–90 %. Low = clear glass, high = smoky glass.
-    public int GlassOpacity { get; set; } = 25;
+    public int GlassOpacity { get; set; } = 10;
 
     static readonly string FilePath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), "Vitral", "settings.json");
 

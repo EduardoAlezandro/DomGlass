@@ -9,7 +9,7 @@ namespace Vitral;
 
 sealed class Dock : ShellWindow
 {
-    const double DockHeight = 60, Gap = 8;
+    const double DockHeight = 64, Gap = 8;
     static readonly StringComparer Ci = StringComparer.OrdinalIgnoreCase;
 
     readonly StackPanel items = new() { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 6, 0) };
@@ -89,7 +89,8 @@ sealed class Dock : ShellWindow
         if (Hwnd == IntPtr.Zero) return;
         var key = Settings.Key(Screen);
         var wins = WindowList.Get().Where(w => w.Monitor == key).ToList();
-        var groups = Groups(App.Config.Pinned, wins.Select(w => w.Exe));
+        var pins = Pins.All();
+        var groups = Groups(pins.Select(p => p.Exe).ToList(), wins.Select(w => w.Exe));
         var fg = Native.GetForegroundWindow();
 
         var sig = string.Join("|", groups.Select(g => g.Exe)) + "#" + string.Join(",", wins.Select(w => w.Hwnd)) + "#" + fg;
@@ -98,10 +99,12 @@ sealed class Dock : ShellWindow
 
         items.Children.Clear();
         foreach (var (exe, pinned) in groups)
-            items.Children.Add(Item(exe, pinned, wins.Where(w => Ci.Equals(w.Exe, exe)).ToList(), fg));
+            items.Children.Add(Item(exe, pins.FirstOrDefault(p => Ci.Equals(p.Exe, exe)), wins.Where(w => Ci.Equals(w.Exe, exe)).ToList(), fg));
 
         items.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
-        dockW = (int)Math.Ceiling((items.DesiredSize.Width + 12) * Scale);
+        var surface = (UIElement)Content; // measure the whole glass (padding + rim), not just the icons, so it centers exactly
+        surface.Measure(new Size(double.PositiveInfinity, DockHeight));
+        dockW = (int)Math.Ceiling(surface.DesiredSize.Width * Scale);
         dockH = (int)Math.Round(DockHeight * Scale);
         dockX = (reserved.Left + reserved.Right - dockW) / 2;
         shownY = reserved.Bottom - dockH - (int)Math.Round(Gap * Scale);
@@ -111,32 +114,36 @@ sealed class Dock : ShellWindow
         MoveTo(dockX, curY, dockW, dockH);
     }
 
-    UIElement Item(string exe, bool pinned, List<AppWindow> wins, IntPtr fg)
+    UIElement Item(string exe, Pin? pin, List<AppWindow> wins, IntPtr fg)
     {
         bool active = wins.Any(x => x.Hwnd == fg);
+        var launch = pin?.Launch ?? exe; // taskbar pins launch their .lnk, keeping its arguments
         var name = File.Exists(exe) ? Path.GetFileNameWithoutExtension(exe) : exe;
         var stack = new StackPanel();
-        stack.Children.Add(new Image { Source = Icons.For(exe), Width = 32, Height = 32 });
+        stack.Children.Add(new Image { Source = Icons.For(exe), Width = 34, Height = 34 });
+        // Running: small dot. Focused: a wider accent pill.
         stack.Children.Add(new Border
         {
-            Width = active ? 16 : 5, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 4, 0, 0),
-            Background = App.Config.AccentBrush, Opacity = wins.Count > 0 ? 1 : 0,
+            Width = active ? 14 : 4, Height = 4, CornerRadius = new CornerRadius(2), Margin = new Thickness(0, 4, 0, 0),
+            Background = active ? App.Config.AccentBrush : System.Windows.Media.Brushes.White,
+            Opacity = wins.Count == 0 ? 0 : active ? 1 : 0.6,
         });
 
         var btn = new Button
         {
-            Content = stack, Padding = new Thickness(8, 6, 8, 2), Margin = new Thickness(2, 0, 2, 0),
+            Content = stack, Padding = new Thickness(7, 6, 7, 3),
             ToolTip = wins.FirstOrDefault()?.Title ?? name,
-            Style = (Style)Application.Current.Resources["Glass"],
+            Style = (Style)Application.Current.Resources["DockItem"],
         };
-        btn.Click += (_, _) => Activate(exe, wins);
+        btn.Click += (_, _) => Activate(launch, wins);
 
         var menu = new ContextMenu();
-        menu.Items.Add(MenuItem(pinned ? "Desafixar do dock" : "Fixar no dock", () => TogglePin(exe, pinned)));
-        if (File.Exists(exe)) menu.Items.Add(MenuItem("Nova janela", () => Launch(exe)));
+        if (pin is not { FromTaskbar: true }) // taskbar pins are managed in Windows itself
+            menu.Items.Add(MenuItem(pin != null ? "Desafixar do dock" : "Fixar no dock", () => TogglePin(exe, pin != null)));
+        if (File.Exists(exe)) menu.Items.Add(MenuItem("Nova janela", () => Launch(launch)));
         if (wins.Count > 0) menu.Items.Add(MenuItem(wins.Count > 1 ? $"Fechar {wins.Count} janelas" : "Fechar janela",
             () => wins.ForEach(x => Native.PostMessage(x.Hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero))));
-        btn.ContextMenu = menu;
+        if (menu.Items.Count > 0) btn.ContextMenu = menu;
         return btn;
     }
 

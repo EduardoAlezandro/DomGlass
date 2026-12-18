@@ -16,9 +16,9 @@ abstract class ShellWindow : Window
     uint callbackMsg;
 
     // Frosted glass, iOS style, over the blurred backdrop:
-    static readonly Brush Frost = White(0x30, 0x10, diagonal: true);   // milky frost, brighter top-left
-    static readonly Brush Rim = White(0xB0, 0x18, diagonal: true);     // specular edge: bright top-left, fading bottom-right
-    static readonly Brush Highlight = White(0x24, 0x00, diagonal: false, end: 0.55); // soft light on the upper half
+    static readonly Brush Frost = White(0x12, 0x03, diagonal: true);   // barely-there frost: the blur does the work
+    static readonly Brush Rim = White(0x70, 0x0A, diagonal: true);     // specular edge: bright top-left, fading bottom-right
+    static readonly Brush Highlight = White(0x10, 0x00, diagonal: false, end: 0.5); // soft light on the upper half
 
     /// The glass surface. Radius 8 matches DWM's rounded window corners so no backdrop leaks past the rim.
     internal static Border Surface(UIElement child, double radius = 8)
@@ -181,7 +181,7 @@ abstract class GlassPopup : Window
         FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
-        Deactivated += (_, _) => Hide();
+        Deactivated += (_, _) => Dismiss();
         SourceInitialized += (_, _) =>
         {
             Hwnd = new WindowInteropHelper(this).Handle;
@@ -209,5 +209,33 @@ abstract class GlassPopup : Window
         Show();
         Activate();
         Native.SetForegroundWindow(Hwnd);
+        AnimateIn();
+    }
+
+    bool dismissing;
+
+    /// Content fades in and settles from 96 % scale, anchored at the top: a quick, soft "pop".
+    void AnimateIn()
+    {
+        if (Content is not FrameworkElement c) return;
+        dismissing = false;
+        var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
+        var d = TimeSpan.FromMilliseconds(200);
+        var scale = new ScaleTransform(0.96, 0.96);
+        c.RenderTransformOrigin = new Point(0.5, 0);
+        c.RenderTransform = scale;
+        c.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, d) { EasingFunction = ease });
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new System.Windows.Media.Animation.DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new System.Windows.Media.Animation.DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
+    }
+
+    /// Fade out, then hide. Use Hide() directly when something is about to take the screen (launching an app).
+    public void Dismiss()
+    {
+        if (!IsVisible || dismissing || Content is not UIElement c) return;
+        dismissing = true;
+        var fade = new System.Windows.Media.Animation.DoubleAnimation(0, TimeSpan.FromMilliseconds(120));
+        fade.Completed += (_, _) => { if (dismissing) Hide(); dismissing = false; };
+        c.BeginAnimation(OpacityProperty, fade);
     }
 }

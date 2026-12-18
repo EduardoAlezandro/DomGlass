@@ -16,12 +16,13 @@ sealed class ControlCenter : GlassPopup
     public static void Toggle()
     {
         Warm();
-        if (instance!.IsVisible) instance.Hide(); else instance.Open();
+        if (instance!.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
     const double W = 360;
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-    static readonly Brush CardFill = Frozen(0x1A), CardRim = Frozen(0x26), OffFill = Frozen(0x2A);
+    static readonly Brush CardFill = Frozen(0x0F), CardRim = Frozen(0x1C), OffFill = Frozen(0x24);
+    static readonly Color OffColor = Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF);
 
     readonly StackPanel root = new() { Margin = new Thickness(8) };
     readonly Tile wifi, bluetooth, dark;
@@ -34,6 +35,8 @@ sealed class ControlCenter : GlassPopup
     readonly Button playPause;
     readonly TextBlock battery = new() { Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
 
+    readonly System.Windows.Threading.DispatcherTimer poll = new() { Interval = TimeSpan.FromMilliseconds(250) };
+    bool darkOn;
     Radio? wifiRadio, btRadio;
     GlobalSystemMediaTransportControlsSession? media;
     bool loading;
@@ -55,8 +58,18 @@ sealed class ControlCenter : GlassPopup
         });
         SizeToContent = SizeToContent.Height; // rows that appear later (media, brightness) grow the panel downward
         Width = W;
-        dark = new Tile("", "Modo escuro", () => { DarkMode.On = !DarkMode.On; dark!.Set(DarkMode.On, DarkMode.On ? "Ligado" : "Desligado"); return Task.CompletedTask; });
-        var settings = new Tile("", "Configurações", () => { Hide(); Open("ms-settings:"); return Task.CompletedTask; });
+        // Volume keys on the keyboard change the level behind our back: follow it while the panel is open.
+        poll.Tick += (_, _) => SyncVolume();
+        IsVisibleChanged += (_, _) => { if (IsVisible) poll.Start(); else poll.Stop(); };
+        // The tile flips instantly; writing the theme and notifying every open window (slow) happens off the UI thread.
+        dark = new Tile("", "Modo escuro", () =>
+        {
+            darkOn = !darkOn;
+            dark!.Set(darkOn, darkOn ? "Ligado" : "Desligado");
+            bool value = darkOn;
+            return Task.Run(() => DarkMode.On = value);
+        });
+        var settings = new Tile("", "Ajustes", () => { Dismiss(); Open("ms-settings:"); return Task.CompletedTask; });
         settings.Set(false, "Windows");
 
         root.Children.Add(Pair(wifi.Button, bluetooth.Button));
@@ -105,7 +118,8 @@ sealed class ControlCenter : GlassPopup
         Volume.Reload();
         volume.Value = Volume.Level * 100;
         ShowMute();
-        dark.Set(DarkMode.On, DarkMode.On ? "Ligado" : "Desligado");
+        darkOn = DarkMode.On;
+        dark.Set(darkOn, darkOn ? "Ligado" : "Desligado");
         var p = Forms.SystemInformation.PowerStatus;
         battery.Text = p.BatteryChargeStatus.HasFlag(Forms.BatteryChargeStatus.NoSystemBattery) ? "" : $"Bateria {(int)(p.BatteryLifePercent * 100)}%";
         loading = false;
@@ -185,6 +199,14 @@ sealed class ControlCenter : GlassPopup
 
     void ShowMute() => mute.Content = Volume.Muted ? "" : "";
 
+    void SyncVolume()
+    {
+        if (volume.IsMouseCaptureWithin) return; // the user is dragging it
+        var level = Volume.Level * 100;
+        if (Math.Abs(level - volume.Value) > 0.5) { loading = true; volume.Value = level; loading = false; }
+        ShowMute();
+    }
+
     static void Open(string target)
     {
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { }
@@ -249,7 +271,7 @@ sealed class ControlCenter : GlassPopup
         public Tile(string glyph, string title, Func<Task> click)
         {
             icon = new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            circle = new Border { Width = 34, Height = 34, CornerRadius = new CornerRadius(17), Background = OffFill, Child = icon };
+            circle = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = fill, Child = icon };
             name = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 13 };
             var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
             text.Children.Add(name);
@@ -266,9 +288,14 @@ sealed class ControlCenter : GlassPopup
             Button.Click += async (_, _) => await click();
         }
 
+        readonly SolidColorBrush fill = new(OffColor);
+
+        /// On: the circle eases into the accent color and glows; off: back to frosted white.
         public void Set(bool on, string subtitle, string? title = null, string? glyph = null)
         {
-            circle.Background = on ? App.Config.AccentBrush : OffFill;
+            var accent = (App.Config.AccentBrush as SolidColorBrush)?.Color ?? Colors.MediumPurple;
+            fill.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? accent : OffColor, TimeSpan.FromMilliseconds(260)));
+            circle.Effect = on ? new System.Windows.Media.Effects.DropShadowEffect { Color = accent, BlurRadius = 16, ShadowDepth = 0, Opacity = 0.75 } : null;
             sub.Text = subtitle;
             if (title != null) name.Text = title;
             if (glyph != null) icon.Text = glyph;

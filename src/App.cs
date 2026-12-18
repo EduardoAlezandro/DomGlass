@@ -90,13 +90,59 @@ sealed class App : Application
             <Setter Property="Focusable" Value="False"/>
             <Setter Property="Template">
               <Setter.Value>
+                <!-- Interactive glass: hover light fades in, press springs the button down a touch. -->
                 <ControlTemplate TargetType="Button">
-                  <Border x:Name="b" Background="{TemplateBinding Background}" CornerRadius="8" Padding="{TemplateBinding Padding}">
-                    <ContentPresenter HorizontalAlignment="Center" VerticalAlignment="Center"/>
-                  </Border>
+                  <Grid RenderTransformOrigin="0.5,0.5">
+                    <Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
+                    <Border Background="{TemplateBinding Background}" CornerRadius="10"/>
+                    <Border x:Name="h" Background="#24FFFFFF" CornerRadius="10" Opacity="0"/>
+                    <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center"/>
+                  </Grid>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#26FFFFFF"/></Trigger>
-                    <Trigger Property="IsPressed" Value="True"><Setter TargetName="b" Property="Background" Value="#40FFFFFF"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.15"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                      <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="h" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.3"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                      <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="0.93" Duration="0:0:0.08"/>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="0.93" Duration="0:0:0.08"/>
+                      </Storyboard></BeginStoryboard></Trigger.EnterActions>
+                      <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.6"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.35"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.6"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                      </Storyboard></BeginStoryboard></Trigger.ExitActions>
+                    </Trigger>
+                  </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <!-- Dock icon: grows from the bottom on hover, like a magnifying dock. -->
+          <Style x:Key="DockItem" TargetType="Button">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Button">
+                  <Grid Background="Transparent" RenderTransformOrigin="0.5,1">
+                    <Grid.RenderTransform><ScaleTransform x:Name="s"/></Grid.RenderTransform>
+                    <ContentPresenter Margin="{TemplateBinding Padding}"/>
+                  </Grid>
+                  <ControlTemplate.Triggers>
+                    <Trigger Property="IsMouseOver" Value="True">
+                      <Trigger.EnterActions><BeginStoryboard><Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1.18" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.5"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1.18" Duration="0:0:0.22"><DoubleAnimation.EasingFunction><BackEase EasingMode="EaseOut" Amplitude="0.5"/></DoubleAnimation.EasingFunction></DoubleAnimation>
+                      </Storyboard></BeginStoryboard></Trigger.EnterActions>
+                      <Trigger.ExitActions><BeginStoryboard><Storyboard>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleX" To="1" Duration="0:0:0.25"/>
+                        <DoubleAnimation Storyboard.TargetName="s" Storyboard.TargetProperty="ScaleY" To="1" Duration="0:0:0.25"/>
+                      </Storyboard></BeginStoryboard></Trigger.ExitActions>
+                    </Trigger>
+                    <Trigger Property="IsPressed" Value="True">
+                      <Setter Property="Opacity" Value="0.7"/>
+                    </Trigger>
                   </ControlTemplate.Triggers>
                 </ControlTemplate>
               </Setter.Value>
@@ -151,7 +197,7 @@ sealed class App : Application
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="RepeatButton">
-                  <Border Height="6" CornerRadius="3" Background="{TemplateBinding Background}"/>
+                  <Border Height="8" CornerRadius="4" Background="{TemplateBinding Background}"/>
                 </ControlTemplate>
               </Setter.Value>
             </Setter>
@@ -160,15 +206,15 @@ sealed class App : Application
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="Slider">
-                  <Grid Height="24">
-                    <Border Height="6" CornerRadius="3" Background="#33FFFFFF" VerticalAlignment="Center"/>
+                  <Grid Height="28">
+                    <Border Height="8" CornerRadius="4" Background="#2EFFFFFF" VerticalAlignment="Center"/>
                     <Track x:Name="PART_Track">
                       <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource SliderPart}" Background="#E6FFFFFF"/></Track.DecreaseRepeatButton>
                       <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource SliderPart}" Background="Transparent"/></Track.IncreaseRepeatButton>
                       <Track.Thumb>
                         <Thumb>
                           <Thumb.Template>
-                            <ControlTemplate TargetType="Thumb"><Ellipse Width="16" Height="16" Fill="White"/></ControlTemplate>
+                            <ControlTemplate TargetType="Thumb"><Ellipse Width="20" Height="20" Fill="White"><Ellipse.Effect><DropShadowEffect BlurRadius="8" ShadowDepth="1" Opacity="0.35"/></Ellipse.Effect></Ellipse></ControlTemplate>
                           </Thumb.Template>
                         </Thumb>
                       </Track.Thumb>
@@ -179,24 +225,77 @@ sealed class App : Application
             </Setter>
           </Style>
           <DataTemplate x:Key="ResultTemplate">
-            <Grid Margin="2,1">
-              <Grid.ColumnDefinitions><ColumnDefinition Width="40"/><ColumnDefinition/></Grid.ColumnDefinitions>
-              <Image Source="{Binding Icon}" Width="28" Height="28"/>
+            <Grid x:Name="row" Margin="2,1">
+              <Grid.ColumnDefinitions><ColumnDefinition Width="Auto"/><ColumnDefinition/></Grid.ColumnDefinitions>
+              <Image x:Name="icon" Source="{Binding Icon}" Width="28" Height="28" Margin="0,0,14,0"/>
               <StackPanel Grid.Column="1" VerticalAlignment="Center">
-                <TextBlock Text="{Binding Title}" FontSize="14" Foreground="White" TextTrimming="CharacterEllipsis"/>
-                <TextBlock Text="{Binding Subtitle}" FontSize="11.5" Foreground="#99FFFFFF" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="title" Text="{Binding Title}" FontSize="14" Foreground="White" TextTrimming="CharacterEllipsis"/>
+                <TextBlock x:Name="sub" Text="{Binding Subtitle}" FontSize="11.5" Foreground="#8CFFFFFF" TextTrimming="CharacterEllipsis"/>
               </StackPanel>
             </Grid>
+            <DataTemplate.Triggers>
+              <DataTrigger Binding="{Binding IsTop}" Value="True">
+                <Setter TargetName="icon" Property="Width" Value="44"/>
+                <Setter TargetName="icon" Property="Height" Value="44"/>
+                <Setter TargetName="title" Property="FontSize" Value="18"/>
+                <Setter TargetName="title" Property="FontWeight" Value="SemiBold"/>
+                <Setter TargetName="row" Property="Margin" Value="2,4"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding IsCalc}" Value="True">
+                <Setter TargetName="icon" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="title" Property="FontSize" Value="28"/>
+                <Setter TargetName="title" Property="FontWeight" Value="Light"/>
+              </DataTrigger>
+              <DataTrigger Binding="{Binding IsHeader}" Value="True">
+                <Setter TargetName="icon" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="sub" Property="Visibility" Value="Collapsed"/>
+                <Setter TargetName="title" Property="FontSize" Value="11.5"/>
+                <Setter TargetName="title" Property="FontWeight" Value="SemiBold"/>
+                <Setter TargetName="title" Property="Foreground" Value="#73FFFFFF"/>
+                <Setter TargetName="row" Property="Margin" Value="2,12,2,2"/>
+              </DataTrigger>
+            </DataTemplate.Triggers>
           </DataTemplate>
           <Style x:Key="ResultItem" TargetType="ListBoxItem">
             <Setter Property="Template">
               <Setter.Value>
                 <ControlTemplate TargetType="ListBoxItem">
-                  <Border x:Name="b" CornerRadius="8" Padding="8,5" Background="Transparent"><ContentPresenter/></Border>
+                  <Grid>
+                    <Border x:Name="sel" CornerRadius="12" Background="#26FFFFFF" BorderBrush="#30FFFFFF" BorderThickness="1" Opacity="0"/>
+                    <Border x:Name="hov" CornerRadius="12" Background="#12FFFFFF" Opacity="0"/>
+                    <ContentPresenter Margin="12,6"/>
+                  </Grid>
                   <ControlTemplate.Triggers>
-                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="b" Property="Background" Value="#1AFFFFFF"/></Trigger>
-                    <Trigger Property="IsSelected" Value="True"><Setter TargetName="b" Property="Background" Value="#33FFFFFF"/></Trigger>
+                    <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="hov" Property="Opacity" Value="1"/></Trigger>
+                    <Trigger Property="IsSelected" Value="True">
+                      <Trigger.EnterActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="sel" Storyboard.TargetProperty="Opacity" To="1" Duration="0:0:0.12"/></Storyboard></BeginStoryboard></Trigger.EnterActions>
+                      <Trigger.ExitActions><BeginStoryboard><Storyboard><DoubleAnimation Storyboard.TargetName="sel" Storyboard.TargetProperty="Opacity" To="0" Duration="0:0:0.2"/></Storyboard></BeginStoryboard></Trigger.ExitActions>
+                    </Trigger>
                   </ControlTemplate.Triggers>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+            <Style.Triggers>
+              <DataTrigger Binding="{Binding IsHeader}" Value="True">
+                <Setter Property="IsHitTestVisible" Value="False"/>
+                <Setter Property="Focusable" Value="False"/>
+              </DataTrigger>
+            </Style.Triggers>
+          </Style>
+          <!-- Scrollbar: thin, rounded, only a faint thumb. -->
+          <Style TargetType="ScrollBar">
+            <Setter Property="Width" Value="6"/>
+            <Setter Property="MinWidth" Value="6"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="ScrollBar">
+                  <Track x:Name="PART_Track" IsDirectionReversed="True">
+                    <Track.Thumb>
+                      <Thumb>
+                        <Thumb.Template><ControlTemplate TargetType="Thumb"><Border CornerRadius="3" Background="#40FFFFFF"/></ControlTemplate></Thumb.Template>
+                      </Thumb>
+                    </Track.Thumb>
+                  </Track>
                 </ControlTemplate>
               </Setter.Value>
             </Setter>

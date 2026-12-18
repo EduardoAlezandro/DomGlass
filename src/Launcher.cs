@@ -1,18 +1,14 @@
 using System.Collections.ObjectModel;
 using System.Diagnostics;
 using System.IO;
-using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
-using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Shell;
-using Forms = System.Windows.Forms;
 
 namespace Vitral;
 
-/// Start replacement: search box + all apps, files, folders and a calculator.
+/// Start replacement, Spotlight style: one glass panel with a search pill, grouped results and key hints.
 /// Created once and only hidden/shown, so opening is instant.
 sealed class Launcher : GlassPopup
 {
@@ -21,10 +17,11 @@ sealed class Launcher : GlassPopup
     public static void Toggle()
     {
         Warm();
-        if (instance!.IsVisible) instance.Hide(); else instance.Open();
+        if (instance!.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
-    const double W = 680, H = 540;
+    const double W = 720, H = 560;
+    static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     readonly TextBox box;
     readonly TextBlock hint;
     readonly ListBox list;
@@ -35,35 +32,47 @@ sealed class Launcher : GlassPopup
     {
         box = new TextBox
         {
-            FontSize = 20, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
+            FontSize = 22, FontWeight = FontWeights.Light, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
             Foreground = Brushes.White, CaretBrush = Brushes.White, VerticalContentAlignment = VerticalAlignment.Center,
         };
-        hint = new TextBlock { Text = "Buscar apps, arquivos, pastas ou fazer uma conta", FontSize = 20, Opacity = 0.45, IsHitTestVisible = false, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
-        var glass = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 18, Opacity = 0.7, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 12, 0) };
+        hint = new TextBlock { Text = "Buscar apps, arquivos e pastas, ou fazer uma conta", FontSize = 22, FontWeight = FontWeights.Light, Opacity = 0.4, IsHitTestVisible = false, Margin = new Thickness(3, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center };
+        var lens = new TextBlock { Text = "", FontFamily = IconFont, FontSize = 20, Opacity = 0.75, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(2, 0, 14, 0) };
         var field = new Grid();
         field.Children.Add(hint);
         field.Children.Add(box);
-        var searchRow = new DockPanel { Margin = new Thickness(22, 18, 22, 14) };
-        DockPanel.SetDock(glass, System.Windows.Controls.Dock.Left);
-        searchRow.Children.Add(glass);
-        searchRow.Children.Add(field);
+        var pillRow = new DockPanel();
+        DockPanel.SetDock(lens, System.Windows.Controls.Dock.Left);
+        pillRow.Children.Add(lens);
+        pillRow.Children.Add(field);
+        // The search field sits in its own frosted pill, a step lighter than the panel.
+        var pill = new Border
+        {
+            Child = pillRow, CornerRadius = new CornerRadius(14), Padding = new Thickness(16, 12, 16, 12), Margin = new Thickness(14, 14, 14, 6),
+            Background = new SolidColorBrush(Color.FromArgb(0x16, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
+        };
 
         list = new ListBox
         {
-            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Margin = new Thickness(10, 0, 10, 10),
+            Background = Brushes.Transparent, BorderThickness = new Thickness(0), Margin = new Thickness(8, 0, 8, 0),
             ItemsSource = results,
             ItemTemplate = (DataTemplate)Application.Current.Resources["ResultTemplate"],
             ItemContainerStyle = (Style)Application.Current.Resources["ResultItem"],
         };
         ScrollViewer.SetHorizontalScrollBarVisibility(list, ScrollBarVisibility.Disabled);
         VirtualizingPanel.SetVirtualizationMode(list, VirtualizationMode.Recycling);
+        VirtualizingPanel.SetScrollUnit(list, ScrollUnit.Pixel); // smooth scrolling instead of item jumps
 
-        var sep = new Border { Height = 1, Background = new SolidColorBrush(Color.FromArgb(0x22, 0xFF, 0xFF, 0xFF)), Margin = new Thickness(18, 0, 18, 8) };
+        var footer = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, Margin = new Thickness(0, 6, 20, 12), Opacity = 0.75 };
+        footer.Children.Add(KeyHint("↵", "Abrir"));
+        footer.Children.Add(KeyHint("Ctrl ↵", "Mostrar na pasta"));
+        footer.Children.Add(KeyHint("Esc", "Fechar"));
+
         var root = new DockPanel();
-        DockPanel.SetDock(searchRow, System.Windows.Controls.Dock.Top);
-        DockPanel.SetDock(sep, System.Windows.Controls.Dock.Top);
-        root.Children.Add(searchRow);
-        root.Children.Add(sep);
+        DockPanel.SetDock(pill, System.Windows.Controls.Dock.Top);
+        DockPanel.SetDock(footer, System.Windows.Controls.Dock.Bottom);
+        root.Children.Add(pill);
+        root.Children.Add(footer);
         root.Children.Add(list);
         Content = ShellWindow.Surface(root);
 
@@ -75,9 +84,24 @@ sealed class Launcher : GlassPopup
         box.PreviewKeyDown += OnKey;
         list.PreviewMouseLeftButtonUp += (_, e) =>
         {
-            if (ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Result r })
+            if (ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Result { IsHeader: false } r })
                 OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
         };
+    }
+
+    static UIElement KeyHint(string key, string label)
+    {
+        var cap = new Border
+        {
+            Child = new TextBlock { Text = key, FontSize = 11, FontWeight = FontWeights.SemiBold },
+            Padding = new Thickness(6, 1, 6, 2), CornerRadius = new CornerRadius(5), Margin = new Thickness(0, 0, 6, 0),
+            Background = new SolidColorBrush(Color.FromArgb(0x1E, 0xFF, 0xFF, 0xFF)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(0x30, 0xFF, 0xFF, 0xFF)), BorderThickness = new Thickness(1),
+        };
+        var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(16, 0, 0, 0) };
+        row.Children.Add(cap);
+        row.Children.Add(new TextBlock { Text = label, FontSize = 11.5, VerticalAlignment = VerticalAlignment.Center });
+        return row;
     }
 
     /// Centered near the top of the monitor under the mouse.
@@ -100,29 +124,57 @@ sealed class Launcher : GlassPopup
         var r = new ObservableCollection<Result>();
         if (q.Length == 0)
         {
-            foreach (var p in App.Config.Pinned)
-                r.Add(new Result { Title = DisplayName(p), Subtitle = "Fixado", Target = p });
+            var pins = Pins.All();
+            if (pins.Count > 0)
+            {
+                r.Add(Result.Header("Fixados"));
+                foreach (var p in pins) r.Add(new Result { Title = DisplayName(p.Exe), Subtitle = "Fixado", Target = p.Launch });
+            }
+            r.Add(Result.Header("Todos os apps"));
             foreach (var a in AppIndex.All) r.Add(AppResult(a));
         }
         else
         {
-            if (Calc.TryEval(q, out var v)) r.Add(new Result { Title = "= " + v, Subtitle = "Calculadora · Enter copia o resultado", Target = v, IsCalc = true });
-            foreach (var a in AppIndex.Match(q).Take(8)) r.Add(AppResult(a));
+            if (Calc.TryEval(q, out var v))
+            {
+                r.Add(Result.Header("Calculadora"));
+                r.Add(new Result { Title = v, Subtitle = $"{q} · Enter copia o resultado", Target = v, IsCalc = true });
+            }
+            var apps = AppIndex.Match(q).Take(8).ToList();
+            if (apps.Count > 0)
+            {
+                r.Add(Result.Header("Melhor resultado"));
+                r.Add(AppResult(apps[0], top: true));
+                if (apps.Count > 1)
+                {
+                    r.Add(Result.Header("Aplicativos"));
+                    foreach (var a in apps.Skip(1)) r.Add(AppResult(a));
+                }
+            }
         }
         results = r;
         list.ItemsSource = r;
-        if (r.Count > 0) { list.SelectedIndex = 0; list.ScrollIntoView(r[0]); }
+        SelectFirst();
+        if (list.SelectedItem != null) list.ScrollIntoView(r[0]);
 
         if (q.Length < 2) return;
-        await Task.Delay(120); // let fast typing settle before asking the index
+        await Task.Delay(120); // let fast typing settle before asking Everything / the index
         if (id != seq) return;
         var files = await Task.Run(() => FileSearch.Query(q, 12));
-        if (id != seq) return;
+        if (id != seq || files.Count == 0) return;
+        r.Add(Result.Header("Arquivos e pastas"));
         foreach (var f in files) r.Add(f);
-        if (list.SelectedIndex < 0 && r.Count > 0) list.SelectedIndex = 0;
+        if (list.SelectedIndex < 0) SelectFirst();
     }
 
-    static Result AppResult((string Name, string Id) a) => new() { Title = a.Name, Subtitle = "Aplicativo", Target = @"shell:AppsFolder\" + a.Id };
+    void SelectFirst()
+    {
+        int i = results.ToList().FindIndex(x => !x.IsHeader);
+        list.SelectedIndex = i;
+    }
+
+    static Result AppResult((string Name, string Id) a, bool top = false) =>
+        new() { Title = a.Name, Subtitle = "Aplicativo", Target = @"shell:AppsFolder\" + a.Id, IsTop = top };
 
     static string DisplayName(string exe)
     {
@@ -138,19 +190,29 @@ sealed class Launcher : GlassPopup
             case Key.Up: Move(-1); break;
             case Key.PageDown: Move(8); break;
             case Key.PageUp: Move(-8); break;
-            case Key.Escape: Hide(); break;
+            case Key.Escape: Dismiss(); break;
             case Key.Enter:
-                if (list.SelectedItem is Result r) OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
+                if (list.SelectedItem is Result { IsHeader: false } r) OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
                 break;
             default: return;
         }
         e.Handled = true;
     }
 
+    /// Steps over section headers.
     void Move(int delta)
     {
         if (results.Count == 0) return;
-        list.SelectedIndex = Math.Clamp(list.SelectedIndex + delta, 0, results.Count - 1);
+        int dir = Math.Sign(delta), i = list.SelectedIndex, steps = Math.Abs(delta);
+        while (steps > 0)
+        {
+            int j = i + dir;
+            while (j >= 0 && j < results.Count && results[j].IsHeader) j += dir;
+            if (j < 0 || j >= results.Count) break;
+            i = j;
+            steps--;
+        }
+        list.SelectedIndex = i;
         list.ScrollIntoView(list.SelectedItem);
     }
 
