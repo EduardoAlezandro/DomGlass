@@ -354,6 +354,10 @@ impl Content for NotificationCenter {
             let logo = R::new(ix, row_y + 1.0, 20.0, 20.0);
             if let Some(img) = &item.logo {
                 ui.bitmap(logo, img);
+            } else {
+                // no logo from the app (unpackaged ones have none): a quiet tile, not a hole
+                ui.fill(logo, 5.0, white(0x24 as f32 / 255.0));
+                ui.icon(Icon::Bell, logo, T::icon(12.0).alpha(0.75));
             }
             let close = R::new(card.r - CARD_PAD.2 - 22.0, row_y, 22.0, 22.0);
             let time = when(now_local().1 - item.secs, item.at, (now.wYear, now.wMonth, now.wDay));

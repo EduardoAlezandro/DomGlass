@@ -367,22 +367,29 @@ pub fn stats_start() {
         return;
     }
     std::thread::spawn(|| {
-        let mut gpu = gpu::Gpu::new();
+        let publish = |cpu: f64, gpu: Option<f64>| {
+            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
+            unsafe {
+                let _ = GlobalMemoryStatusEx(&mut m);
+            }
+            if let Ok(mut s) = STATS.lock() {
+                *s = Stats { cpu, mem_used_gb: gb(m.ullTotalPhys - m.ullAvailPhys), mem_total_gb: gb(m.ullTotalPhys), gpu, ready: true };
+            }
+        };
+        // the first CPU sample needs a second one: a quick one so the panel fills almost at once, before the GPU query
+        // (slow to build, it expands over every process) holds things up
         let mut prev = cpu_times();
-        // the first CPU sample needs a second one
+        std::thread::sleep(std::time::Duration::from_millis(250));
+        let now = cpu_times();
+        publish(cpu_percent(prev, now), None);
+        prev = now;
+        let mut gpu = gpu::Gpu::new();
         while STATS_ON.load(Ordering::SeqCst) {
             std::thread::sleep(std::time::Duration::from_millis(1000));
             let now = cpu_times();
             let cpu = cpu_percent(prev, now);
             prev = now;
-            let mut m = MEMORYSTATUSEX { dwLength: size_of::<MEMORYSTATUSEX>() as u32, ..Default::default() };
-            unsafe {
-                let _ = GlobalMemoryStatusEx(&mut m);
-            }
-            let g = gpu.sample();
-            if let Ok(mut s) = STATS.lock() {
-                *s = Stats { cpu, mem_used_gb: gb(m.ullTotalPhys - m.ullAvailPhys), mem_total_gb: gb(m.ullTotalPhys), gpu: g, ready: true };
-            }
+            publish(cpu, gpu.sample());
         }
         STATS_THREAD.store(false, Ordering::SeqCst);
     });
