@@ -421,6 +421,14 @@ otas.txt" };
                && Previews.Fit(1920, 1080, 216, 136) == (216, 121) && Previews.Fit(800, 1600, 216, 136) == (68, 136)
                && Previews.Fit(100, 50, 216, 136) == (100, 50) && Previews.Fit(0, 0, 216, 136) == (0, 0)
                && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity") // Salvar não pode lançar
+               // Tray slots survive tooltip and icon-id changes (Task Manager: new id each second, "CPU 73%").
+               && Tray.KeyOf(default, "C:/W/Taskmgr.exe", "CPU 73%") == "C:/W/Taskmgr.exe"
+               && Tray.KeyOf(new Guid("7820ae82-23e3-4229-82c1-e41cb67d5b9c"), "C:/a.exe", "x") == "7820ae82-23e3-4229-82c1-e41cb67d5b9c"
+               && Tray.Migrate(new[] { "7820ae82-23e3-4229-82c1-e41cb67d5b9c", "C:/W/Taskmgr.exe:4294967295:Gerenciador", "C:/W/TASKMGR.exe:0:CPU 21%\r\nDisco 1%", "C:/b.exe:504:You are safe", "C:/b.exe" })
+                      .SequenceEqual(new[] { "7820ae82-23e3-4229-82c1-e41cb67d5b9c", "C:/W/Taskmgr.exe", "C:/b.exe" })
+               // Task Manager pattern: older hidden icons of the same window go; a lone hidden icon or another window's stays.
+               && Tray.Dead(new[] { ((IntPtr)1, true), ((IntPtr)2, true), ((IntPtr)1, true), ((IntPtr)1, false), ((IntPtr)3, false) }).SequenceEqual(new[] { 0, 2 })
+               && Tray.Dead(new[] { ((IntPtr)1, true) }).Count == 0
                && FileIndexTest();
         return ok ? 0 : 1;
     }

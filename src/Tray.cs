@@ -19,27 +19,60 @@ static class Tray
     /// What the bar and the flyout show: the tray icons in a fixed order (saved drag order, then first seen),
     /// so they don't shuffle when an app re-adds its icon.
     public static readonly System.Collections.ObjectModel.ObservableCollection<NotifyIcon> Sorted = new();
-    static readonly List<string> Order = new(App.Config.TrayOrder);
-    // ponytail: Identifier is the icon's GUID or exe path + id; an app that changes both between runs loses its slot.
-    static string Key(NotifyIcon i) => i.Identifier ?? i.Path ?? i.Title ?? "";
+    static readonly List<string> Order = Migrate(App.Config.TrayOrder);
+    // ManagedShell's Identifier carries the tooltip and the icon id, which change at will ("CPU 73%", Task Manager's
+    // new id every second), so the saved slot uses the icon's GUID, or else its exe.
+    // ponytail: two icons from one exe without GUIDs share a slot (and arrow choice); key on the id too if that ever matters.
+    static string Key(NotifyIcon i) => KeyOf(i.GUID, i.Path, i.Title);
+    public static string KeyOf(Guid guid, string? path, string? title) => guid != default ? guid.ToString() : path ?? title ?? "";
+
+    /// Keys saved before as "path:id:tooltip" become the exe path; duplicates collapse, first one wins.
+    public static List<string> Migrate(IEnumerable<string> keys) =>
+        keys.Select(k => System.Text.RegularExpressions.Regex.Match(k, @"^(.+?\.exe):\d+:", System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.Singleline) is { Success: true } m ? m.Groups[1].Value : k)
+            .Distinct(StringComparer.OrdinalIgnoreCase).ToList();
 
     /// Split of Sorted: icons shown on the bar, and icons kept inside the arrow (the flyout).
     public static readonly System.Collections.ObjectModel.ObservableCollection<NotifyIcon> OnBar = new(), InArrow = new();
-    static readonly HashSet<string> Hidden = new(App.Config.TrayHidden, StringComparer.OrdinalIgnoreCase);
+    static readonly HashSet<string> Hidden = new(Migrate(App.Config.TrayHidden), StringComparer.OrdinalIgnoreCase);
     /// True while an icon is being dragged, so the flyout doesn't close when the mouse leaves it.
     public static bool Dragging;
 
     static void Sync()
     {
-        var src = Icons?.ToList() ?? new();
-        int known = Order.Count;
-        foreach (var i in src) if (Settings.Rank(Order, Key(i)) == int.MaxValue) Order.Add(Key(i));
-        if (Order.Count != known) { App.Config.TrayOrder = new List<string>(Order); App.Config.Save(); } // first-seen order survives a restart
+        var all = Icons?.ToList() ?? new();
+        // Apps hide icons instead of deleting them (Task Manager adds a new CPU icon every second and hides the old one),
+        // so the hidden state must be watched, not only additions and removals.
+        foreach (var i in all) if (Watched.Add(i)) i.PropertyChanged += (_, e) => { if (e.PropertyName == nameof(NotifyIcon.IsHidden)) Sync(); };
+        Watched.IntersectWith(all);
+        // ManagedShell keeps every hidden icon forever: Task Manager would add one per second (~2 MB/min).
+        // Dropped after this event, since the collection can't change while its listeners are being called.
+        if (Dead(all.Select(i => (i.HWnd, i.IsHidden)).ToList()).Count > 0) App.Current?.Dispatcher.BeginInvoke(Prune);
+        var src = Visible(all);
+        bool changed = !Order.SequenceEqual(App.Config.TrayOrder); // migrated keys get saved too
+        foreach (var i in src) if (Settings.Rank(Order, Key(i)) == int.MaxValue) { Order.Add(Key(i)); changed = true; }
+        if (changed) { App.Config.TrayHidden = Hidden.ToList(); App.Config.TrayOrder = new List<string>(Order); App.Config.Save(); } // first-seen order survives a restart
         var want = Settings.SortBy(src, Key, Order);
         Mirror(Sorted, want);
         Mirror(OnBar, want.Where(i => !Hidden.Contains(Key(i))).ToList());
         Mirror(InArrow, want.Where(i => Hidden.Contains(Key(i))).ToList());
     }
+
+    static readonly HashSet<NotifyIcon> Watched = new(ReferenceEqualityComparer.Instance);
+
+    /// Hidden icons that a newer icon of the same window replaced. An app that only hides an icon for a while
+    /// (no newer one) keeps it. ponytail: an app showing two icons that hides the older one loses it until it re-adds it.
+    public static List<int> Dead(IReadOnlyList<(IntPtr Hwnd, bool Hidden)> icons) =>
+        Enumerable.Range(0, icons.Count).Where(k => icons[k].Hidden && icons.Skip(k + 1).Any(n => n.Hwnd == icons[k].Hwnd)).ToList();
+
+    static void Prune()
+    {
+        if (Icons is not { } all) return;
+        var dead = Dead(all.Select(i => (i.HWnd, i.IsHidden)).ToList()).Select(k => all[k]).ToList();
+        foreach (var d in dead) { all.Remove(d); Watched.Remove(d); }
+    }
+
+    /// Icons the app asked to show (NIS_HIDDEN off).
+    public static List<NotifyIcon> Visible(IEnumerable<NotifyIcon> icons) => icons.Where(i => !i.IsHidden).ToList();
 
     /// Updates target in place (insert, remove, move) so the views keep their containers and don't flicker.
     static void Mirror(System.Collections.ObjectModel.ObservableCollection<NotifyIcon> target, List<NotifyIcon> want)
