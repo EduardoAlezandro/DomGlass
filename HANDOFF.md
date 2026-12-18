@@ -11,7 +11,7 @@ cd D:\Projetos\DomGlass
 dotnet build -c Release
 .\bin\Release\net8.0-windows10.0.19041.0\DomGlass.exe --selftest   # 0 = ok
 Start-Process .\bin\Release\net8.0-windows10.0.19041.0\DomGlass.exe
-.\bin\Release\net8.0-windows10.0.19041.0\DomGlass.exe --open search   # search|launchpad|control|notifications|tray
+.\bin\Release\net8.0-windows10.0.19041.0\DomGlass.exe --open search   # search|launchpad|control|notifications|tray|previews
 ```
 
 Configurações: `%APPDATA%\DomGlass\settings.json`.
@@ -42,6 +42,7 @@ Configurações: `%APPDATA%\DomGlass\settings.json`.
 | Native.cs | P/Invoke; `ApplyGlass(h, tint)` |
 | TopBar.cs | Barra: menu ≡ (Pesquisar, Launchpad, Configurações, Sair), título da janela ativa, seta da bandeja, aba de música, bateria, aba som+rede (abre a central), sino+relógio (abre notificações) |
 | Dock.cs | Dock que se esconde: fixados da barra de tarefas + apps abertos nos dois monitores, item Launchpad no fim, `Dock.Held` mantém visível |
+| Previews.cs | Miniaturas ao vivo (DWM thumbnails) ao parar o mouse num app aberto do dock; nunca pega o foco |
 | Launcher.cs | Search estilo Spotlight (tecla Win): seções, calculadora, Everything, Ctrl+Enter mostra na pasta, arrastável pela alça, redimensionável, tamanho e zoom por monitor |
 | Launchpad.cs | Grade de apps; até 1500 px de largura no ultrawide; rolagem suave; ícones grandes pré-carregados |
 | ControlCenter.cs | Central de controle (Ethernet/Wi-Fi, Bluetooth, som com barra segmentada, brilho DDC/CI, atalhos, mídia, CPU/memória/GPU, energia) + SystemStats |

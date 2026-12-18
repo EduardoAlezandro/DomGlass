@@ -29,10 +29,17 @@ sealed class Dock : ShellWindow
     public static bool Held;
     int dockX, dockW, dockH, shownY, hiddenY, curY, fromY, toY;
     DateTime lastNear = DateTime.Now;
+    static readonly List<Dock> All = new();
+    // Thumbnails show after resting on an icon; once open, moving to another icon switches at once.
+    readonly DispatcherTimer peek = new() { Interval = TimeSpan.FromMilliseconds(450) };
+    Button? peekAt;
 
     public Dock(Forms.Screen screen) : base(screen)
     {
         Content = Surface(items);
+        All.Add(this);
+        peek.Tick += (_, _) => { peek.Stop(); if (peekAt?.IsMouseOver == true) ShowPreview(peekAt); };
+        Closed += (_, _) => { All.Remove(this); peek.Stop(); Previews.Dismiss(); };
         // ponytail: 1s polling of the window list; SetWinEventHook would make it instant.
         timer.Tick += (_, _) => Refresh();
         timer.Start();
@@ -55,7 +62,7 @@ sealed class Dock : ShellWindow
         bool atEdge = onScreen && p.Y >= b.Bottom - 2;
         bool overDock = onScreen && shown && p.X >= dockX - 24 && p.X <= dockX + dockW + 24 && p.Y >= shownY - 24;
         bool menuOpen = items.Children.OfType<Button>().Any(x => x.ContextMenu?.IsOpen == true);
-        if (atEdge || overDock || menuOpen || Held) lastNear = DateTime.Now;
+        if (atEdge || overDock || menuOpen || Held || Previews.Open) lastNear = DateTime.Now;
 
         if (!shown && (atEdge || Held)) Slide(true);
         else if (shown && (DateTime.Now - lastNear).TotalMilliseconds > 700) Slide(false);
@@ -139,10 +146,21 @@ sealed class Dock : ShellWindow
         var btn = new Button
         {
             Content = stack, Padding = new Thickness(7, 6, 7, 3),
-            ToolTip = wins.FirstOrDefault()?.Title ?? name,
+            ToolTip = wins.Count == 0 ? name : null, // open apps show thumbnails instead
             Style = (Style)Application.Current.Resources["DockItem"],
+            Tag = wins,
         };
-        btn.Click += (_, _) => Activate(launch, wins);
+        btn.Click += (_, _) => { Previews.Dismiss(); Activate(launch, wins); };
+        if (wins.Count > 0)
+        {
+            btn.MouseEnter += (_, _) =>
+            {
+                peekAt = btn;
+                if (Previews.Open) ShowPreview(btn); else peek.Start();
+            };
+            btn.MouseLeave += (_, _) => peek.Stop();
+            btn.ContextMenuOpening += (_, _) => Previews.Dismiss();
+        }
 
         var menu = new ContextMenu();
         if (pin is not { FromTaskbar: true }) // taskbar pins are managed in Windows itself
@@ -152,6 +170,27 @@ sealed class Dock : ShellWindow
             () => wins.ForEach(x => Native.PostMessage(x.Hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero))));
         if (menu.Items.Count > 0) btn.ContextMenu = menu;
         return btn;
+    }
+
+    void ShowPreview(Button btn, bool sticky = false)
+    {
+        if (btn.Tag is not List<AppWindow> wins || wins.Count == 0 || PresentationSource.FromVisual(btn) == null) return;
+        var at = btn.PointToScreen(new Point(0, 0));
+        var anchor = new System.Drawing.Rectangle((int)at.X, (int)at.Y, (int)(btn.ActualWidth * Scale), (int)(btn.ActualHeight * Scale));
+        Previews.ShowFor(wins, anchor, shownY - (int)Math.Round(Gap * Scale), Scale, sticky);
+    }
+
+    /// `--open previews`: thumbnails of the first open app on the dock under the mouse, without touching the mouse.
+    public static void Peek()
+    {
+        var d = All.FirstOrDefault(x => x.Screen.Bounds.Contains(Forms.Cursor.Position)) ?? All.FirstOrDefault();
+        var btn = d?.items.Children.OfType<Button>().FirstOrDefault(b => b.Tag is List<AppWindow> { Count: > 0 });
+        if (d == null || btn == null) return;
+        d.lastNear = DateTime.Now.AddSeconds(6);
+        if (!d.shown) d.Slide(true);
+        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(SlideMs + 50) };
+        t.Tick += (_, _) => { t.Stop(); d.ShowPreview(btn, sticky: true); };
+        t.Start();
     }
 
     /// Last item: rounded accent tile with a 3x3 grid, opens the Launchpad.

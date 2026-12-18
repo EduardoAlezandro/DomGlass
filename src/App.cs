@@ -14,7 +14,7 @@ sealed class App : Application
         if (args.Contains("--selftest")) return SelfTest();
         using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Exit");
         if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
-        // `DomGlass.exe --open search|launchpad|control|notifications|tray` opens a panel in the running instance (tests without touching mouse/keyboard).
+        // `DomGlass.exe --open search|launchpad|control|notifications|tray|previews` opens a panel in the running instance (tests without touching mouse/keyboard).
         int open = Array.IndexOf(args, "--open");
         if (open >= 0 && open + 1 < args.Length && Panels.ContainsKey(args[open + 1]))
         {
@@ -37,7 +37,7 @@ sealed class App : Application
     static readonly Dictionary<string, Action> Panels = new()
     {
         ["search"] = Launcher.Toggle, ["launchpad"] = Launchpad.Toggle, ["control"] = ControlCenter.Toggle,
-        ["notifications"] = NotificationCenter.Toggle, ["tray"] = TrayFlyout.Toggle,
+        ["notifications"] = NotificationCenter.Toggle, ["tray"] = TrayFlyout.Toggle, ["previews"] = Dock.Peek,
     };
 
     public static Settings Config { get; private set; } = Settings.Load();
@@ -341,6 +341,8 @@ sealed class App : Application
                && Calc.TryEval("7/2", out var c2) && c2 == "3,5"
                && Calc.TryEval("1,5 * 2", out var c3) && c3 == "3"
                && !Calc.TryEval("2026", out _) && !Calc.TryEval("abc", out _)
+               && Previews.Fit(1920, 1080, 216, 136) == (216, 121) && Previews.Fit(800, 1600, 216, 136) == (68, 136)
+               && Previews.Fit(100, 50, 216, 136) == (100, 50) && Previews.Fit(0, 0, 216, 136) == (0, 0)
                && System.Text.Json.JsonSerializer.Serialize(new Settings()).Contains("GlassOpacity"); // Salvar não pode lançar
         return ok ? 0 : 1;
     }
