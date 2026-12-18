@@ -75,12 +75,15 @@ static class Native
         int on = 1, round = 2, none = 1;
         DwmSetWindowAttribute(h, 20, ref on, 4);    // DWMWA_USE_IMMERSIVE_DARK_MODE
         DwmSetWindowAttribute(h, 33, ref round, 4); // DWMWA_WINDOW_CORNER_PREFERENCE = round
-        DwmSetWindowAttribute(h, 38, ref none, 4);  // no system backdrop; the accent below draws the blur
+        // Clear glass (tint 0) uses Windows 11's own acrylic backdrop: the legacy accent policy below is painted as a flat
+        // fallback color on active windows by current builds. Tinted glass keeps the accent policy (no system backdrop).
+        int backdrop = tint == 0 ? 3 : none; // DWMSBT_TRANSIENTWINDOW (acrylic) : DWMSBT_NONE
+        DwmSetWindowAttribute(h, 38, ref backdrop, 4);
         var m = new MARGINS { Left = -1, Right = -1, Top = -1, Bottom = -1 };
         DwmExtendFrameIntoClientArea(h, ref m);
 
         uint alpha = (uint)Math.Clamp((tint ?? App.Config.GlassOpacity) * 255 / 100, 1, 255);
-        var accent = new ACCENT_POLICY { State = 4, Flags = 2, Gradient = alpha << 24 | 0x1A1210 }; // ACRYLICBLURBEHIND, tint AABBGGRR: deep blue-black, like the reference glass
+        var accent = new ACCENT_POLICY { State = tint == 0 ? 0 : 4, Flags = 2, Gradient = alpha << 24 | 0x1A1210 }; // ACRYLICBLURBEHIND, tint AABBGGRR: deep blue-black, like the reference glass
         int size = Marshal.SizeOf<ACCENT_POLICY>();
         var ptr = Marshal.AllocHGlobal(size);
         try

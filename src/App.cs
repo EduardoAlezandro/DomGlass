@@ -14,13 +14,31 @@ sealed class App : Application
         if (args.Contains("--selftest")) return SelfTest();
         using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Exit");
         if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
+        // `DomGlass.exe --open search|launchpad|control|notifications|tray` opens a panel in the running instance (tests without touching mouse/keyboard).
+        int open = Array.IndexOf(args, "--open");
+        if (open >= 0 && open + 1 < args.Length && Panels.ContainsKey(args[open + 1]))
+        {
+            if (EventWaitHandle.TryOpenExisting("DomGlass.Open." + args[open + 1], out var ev)) ev.Set();
+            return 0;
+        }
         using var single = new Mutex(true, "DomGlass.SingleInstance", out bool first);
         if (!first) return 0;
         var app = new App();
         // `DomGlass.exe --exit` closes the running instance cleanly (taskbar restored).
         new Thread(() => { exitSignal.WaitOne(); app.Dispatcher.Invoke(app.Shutdown); }) { IsBackground = true }.Start();
+        foreach (var (name, toggle) in Panels)
+        {
+            var ev = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Open." + name);
+            new Thread(() => { while (ev.WaitOne()) app.Dispatcher.BeginInvoke(toggle); }) { IsBackground = true }.Start();
+        }
         return app.Run();
     }
+
+    static readonly Dictionary<string, Action> Panels = new()
+    {
+        ["search"] = Launcher.Toggle, ["launchpad"] = Launchpad.Toggle, ["control"] = ControlCenter.Toggle,
+        ["notifications"] = NotificationCenter.Toggle, ["tray"] = TrayFlyout.Toggle,
+    };
 
     public static Settings Config { get; private set; } = Settings.Load();
     public static new App Current => (App)Application.Current;
