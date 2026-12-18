@@ -33,7 +33,8 @@ sealed class SettingsWindow : Window
         WindowStyle = WindowStyle.None;
         Background = Brushes.Transparent;
         Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+        FontWeight = FontWeights.Light;
         FontSize = 13;
         // Glass window with our own title row; the top 44px drags the window.
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 44, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });

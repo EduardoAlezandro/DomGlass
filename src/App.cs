@@ -152,7 +152,7 @@ sealed class App : Application
             </Setter>
           </Style>
           <!-- Menus and tooltips: smoky translucent panels with the same bright rim as the glass. -->
-          <Style TargetType="ContextMenu">
+          <Style TargetType="ContextMenu"><Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/><Setter Property="FontWeight" Value="Light"/><Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="HasDropShadow" Value="False"/>
             <Setter Property="Template">
@@ -180,7 +180,7 @@ sealed class App : Application
               </Setter.Value>
             </Setter>
           </Style>
-          <Style TargetType="ToolTip">
+          <Style TargetType="ToolTip"><Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/><Setter Property="FontWeight" Value="Light"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="HasDropShadow" Value="False"/>
             <Setter Property="Template">

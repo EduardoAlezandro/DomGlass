@@ -73,7 +73,7 @@ sealed class Launchpad : GlassPopup
         scroll.PreviewMouseWheel += (_, e) =>
         {
             e.Handled = true;
-            target = Math.Clamp((gliding ? target : scroll.VerticalOffset) - e.Delta * 1.6, 0, scroll.ScrollableHeight);
+            target = Math.Clamp((gliding ? target : scroll.VerticalOffset) - e.Delta * 1.2, 0, scroll.ScrollableHeight);
             if (!gliding) { gliding = true; last = TimeSpan.Zero; CompositionTarget.Rendering += Glide; }
         };
     }
@@ -84,7 +84,10 @@ sealed class Launchpad : GlassPopup
         double dt = last == TimeSpan.Zero ? 1 / 60.0 : Math.Min(0.05, (now - last).TotalSeconds);
         if (now == last) return; // same frame reported twice
         last = now;
-        double cur = scroll.VerticalOffset, next = cur + (target - cur) * (1 - Math.Exp(-dt * 16));
+        // Gentle ease-out with a speed cap: a big wheel flick glides there instead of jumping.
+        double cur = scroll.VerticalOffset, step = (target - cur) * (1 - Math.Exp(-dt * 7));
+        step = Math.Clamp(step, -3200 * dt, 3200 * dt);
+        double next = cur + step;
         if (Math.Abs(target - next) < 0.5) { next = target; gliding = false; CompositionTarget.Rendering -= Glide; }
         scroll.ScrollToVerticalOffset(next);
     }

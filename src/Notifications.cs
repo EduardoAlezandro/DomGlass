@@ -63,6 +63,7 @@ static class Notifications
 sealed class NotificationCenter : GlassPopup
 {
     static NotificationCenter? instance;
+    public static event Action<bool>? OpenChanged;
     public static void Warm() => instance ??= new NotificationCenter();
     public static void Toggle()
     {
@@ -120,7 +121,7 @@ sealed class NotificationCenter : GlassPopup
 
         // New toasts while the panel is open show up without reopening it.
         poll.Tick += (_, _) => { Tick(); _ = Refresh(); };
-        IsVisibleChanged += (_, _) => { if (IsVisible) poll.Start(); else poll.Stop(); };
+        IsVisibleChanged += (_, _) => { if (IsVisible) poll.Start(); else poll.Stop(); OpenChanged?.Invoke(IsVisible); };
     }
 
     void Tick()

@@ -55,7 +55,8 @@ abstract class ShellWindow : Window
         ShowActivated = false;
         Background = Brushes.Transparent;
         Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+        FontWeight = FontWeights.Light;
         FontSize = 13;
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
@@ -169,6 +170,8 @@ abstract class GlassPopup : Window
     [System.Runtime.InteropServices.DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dpiX, out uint dpiY);
 
     protected IntPtr Hwnd;
+    /// Popups that hand focus to another app's menu (tray) close by their own rule instead.
+    protected bool StayOnDeactivate;
 
     protected GlassPopup()
     {
@@ -178,10 +181,11 @@ abstract class GlassPopup : Window
         Topmost = true;
         Background = Brushes.Transparent;
         Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+        FontWeight = FontWeights.Light;
         FontSize = 13;
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
-        Deactivated += (_, _) => Dismiss();
+        Deactivated += (_, _) => { if (!StayOnDeactivate) Dismiss(); };
         SourceInitialized += (_, _) =>
         {
             Hwnd = new WindowInteropHelper(this).Handle;

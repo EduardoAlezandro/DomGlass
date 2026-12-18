@@ -41,8 +41,12 @@ sealed class TrayFlyout : GlassPopup
         if (instance.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
-    const double W = 232;
-    readonly ItemsControl items = new() { Margin = new Thickness(8) };
+    const int Cols = 4;
+    const double Cell = 44, W = Cols * Cell + 16 + 2; // exact columns + padding + rim: no empty extra column
+    readonly ItemsControl items = new() { Margin = new Thickness(8), Width = Cols * Cell, HorizontalAlignment = HorizontalAlignment.Center };
+    readonly System.Windows.Threading.DispatcherTimer watch = new() { Interval = TimeSpan.FromMilliseconds(100) };
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern short GetAsyncKeyState(int key);
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)] static extern IntPtr FindWindow(string cls, string? name);
     readonly TextBlock empty = new() { Text = "Nenhum app em segundo plano", Opacity = 0.55, Margin = new Thickness(14), TextWrapping = TextWrapping.Wrap };
 
     TrayFlyout()
@@ -54,7 +58,7 @@ sealed class TrayFlyout : GlassPopup
             """);
         items.ItemTemplate = (DataTemplate)XamlReader.Parse("""
             <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
-              <Border x:Name="b" Width="43" Height="40" CornerRadius="10" Background="Transparent" ToolTip="{Binding Title}"
+              <Border x:Name="b" Width="44" Height="40" CornerRadius="10" Background="Transparent" ToolTip="{Binding Title}"
                       xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
                 <Image Source="{Binding Icon}" Width="20" Height="20" RenderOptions.BitmapScalingMode="HighQuality" />
               </Border>
@@ -63,7 +67,20 @@ sealed class TrayFlyout : GlassPopup
               </DataTemplate.Triggers>
             </DataTemplate>
             """);
-        items.ItemsSource = Tray.Icons;
+        // Helper processes DomGlass runs for itself (Everything = file search) are a service, not something to show.
+        if (Tray.Icons != null)
+            items.ItemsSource = new System.Windows.Data.ListCollectionView(Tray.Icons) { Filter = o => o is NotifyIcon i && !IsService(i) };
+
+        // Right-clicking hands focus to the app's menu: stay open, close on a click outside (with no menu up) or Esc.
+        StayOnDeactivate = true;
+        watch.Tick += (_, _) =>
+        {
+            bool down = (GetAsyncKeyState(0x01) & 0x8000) != 0 || (GetAsyncKeyState(0x02) & 0x8000) != 0;
+            if (!down || IsMouseOver || FindWindow("#32768", null) != IntPtr.Zero) return;
+            Dismiss();
+        };
+        IsVisibleChanged += (_, _) => { if (IsVisible) watch.Start(); else watch.Stop(); };
+        KeyDown += (_, e) => { if (e.Key == Key.Escape) Dismiss(); };
 
         // Forward real mouse input; the app decides (open window, show its menu...).
         items.MouseDown += (_, e) => Send(e, (i, m) => i.IconMouseDown(e.ChangedButton, m, Forms.SystemInformation.DoubleClickTime));
@@ -75,6 +92,12 @@ sealed class TrayFlyout : GlassPopup
         root.Children.Add(empty);
         Content = ShellWindow.Surface(root, 8);
         IsVisibleChanged += (_, _) => OpenChanged?.Invoke(IsVisible);
+    }
+
+    static bool IsService(NotifyIcon i)
+    {
+        try { return System.IO.Path.GetFileNameWithoutExtension(i.Path ?? "").Equals("Everything", StringComparison.OrdinalIgnoreCase); }
+        catch { return false; }
     }
 
     static void Send(MouseEventArgs e, Action<NotifyIcon, uint> forward)
@@ -94,7 +117,7 @@ sealed class TrayFlyout : GlassPopup
 
     void Open()
     {
-        empty.Visibility = Tray.Icons is { Count: > 0 } ? Visibility.Collapsed : Visibility.Visible;
+        empty.Visibility = items.Items.Count > 0 ? Visibility.Collapsed : Visibility.Visible;
         var (wa, s) = UnderMouse();
         var c = (UIElement)Content;
         c.Measure(new Size(W, double.PositiveInfinity));

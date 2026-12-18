@@ -3,70 +3,76 @@ using System.Net.NetworkInformation;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Media;
-using Windows.Media.Control;
+using System.Windows.Media.Animation;
 using System.Windows.Threading;
+using Windows.Media.Control;
 using Forms = System.Windows.Forms;
 
 namespace DomGlass;
 
+/// Top bar. Left: menu + active window title. Right: tray chevron, now playing, battery, volume, network, clock + notifications.
 sealed class TopBar : ShellWindow
 {
     static readonly CultureInfo Br = new("pt-BR");
+    static readonly FontFamily UiFont = new("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+
     readonly TextBlock title = new() { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 520 };
-    readonly TextBlock clock = new() { FontWeight = FontWeights.SemiBold, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
+    readonly TextBlock clock = new() { FontFamily = UiFont, FontSize = 13, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
     readonly TextBlock battery = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
-    readonly Button net;
-    readonly System.Windows.Shapes.Ellipse badge = new() { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 6, 6, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    readonly System.Windows.Shapes.Ellipse badge = new() { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -1, -3, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
+    readonly Button net, sound, play, prev, next;
     readonly Border media;
-    readonly TextBlock song = new() { MaxWidth = 260, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 2, 0) };
-    readonly Button play;
+    readonly TextBlock song = new() { MaxWidth = 120, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0) };
+    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
     GlobalSystemMediaTransportControlsSession? session;
     bool busy;
-    int netTick;
-    readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(500) };
+    int tick;
 
     public TopBar(Forms.Screen screen) : base(screen)
     {
-        var left = Row(HorizontalAlignment.Left,
-            IconButton("", "Iniciar", Launcher.Toggle),
-            title);
-        badge.Fill = App.Config.AccentBrush;
-        var bell = new Grid { Children = { IconButton("", "Notificações", NotificationCenter.Toggle), badge } };
+        var menu = IconButton("", "Menu", () => { });
+        menu.Click += (_, _) => OpenMenu(menu);
 
-        // Now-playing pill: whatever app owns the Windows media session (Spotify, browser, player).
-        play = IconButton("", "Tocar/pausar", () => Control(m => m.TryTogglePlayPauseAsync()));
-        media = new Border
-        {
-            CornerRadius = new CornerRadius(12), Height = 26, Padding = new Thickness(10, 0, 2, 0), Margin = new Thickness(0, 0, 8, 0),
-            Background = new SolidColorBrush(Color.FromArgb(0x1C, 255, 255, 255)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 255, 255, 255)), BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
-            Child = Row(HorizontalAlignment.Left,
-                new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12, Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center },
-                song,
-                IconButton("", "Anterior", () => Control(m => m.TrySkipPreviousAsync())),
-                play,
-                IconButton("", "Próxima", () => Control(m => m.TrySkipNextAsync()))),
-        };
-
-        // Chevron points down to the flyout and turns over while it is open.
+        // Chevron points down to the tray flyout and turns over while it is open.
         var chevron = IconButton("", "Apps em segundo plano", TrayFlyout.Toggle);
         var turn = new RotateTransform();
         chevron.RenderTransformOrigin = new Point(0.5, 0.5);
         chevron.RenderTransform = turn;
-        TrayFlyout.OpenChanged += open => turn.BeginAnimation(RotateTransform.AngleProperty,
-            new System.Windows.Media.Animation.DoubleAnimation(open ? 180 : 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new System.Windows.Media.Animation.CubicEase() });
+        TrayFlyout.OpenChanged += open => turn.BeginAnimation(RotateTransform.AngleProperty, new DoubleAnimation(open ? 180 : 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new CubicEase() });
 
-        var right = Row(HorizontalAlignment.Right,
-            chevron,
-            media,
-            battery,
-            net = IconButton("", "Central de controle", ControlCenter.Toggle),
-            bell,
-            IconButton("", "Configurações do DomGlass", SettingsWindow.Open));
+        // Compact now-playing pill; prev/next only when the player supports them.
+        play = Small("", "Tocar/pausar", () => Control(m => m.TryTogglePlayPauseAsync()));
+        prev = Small("", "Anterior", () => Control(m => m.TrySkipPreviousAsync()));
+        next = Small("", "Próxima", () => Control(m => m.TrySkipNextAsync()));
+        media = new Border
+        {
+            CornerRadius = new CornerRadius(11), Height = 22, Padding = new Thickness(8, 0, 2, 0), Margin = new Thickness(2, 0, 6, 0),
+            Background = new SolidColorBrush(Color.FromArgb(0x1C, 255, 255, 255)), BorderBrush = new SolidColorBrush(Color.FromArgb(0x22, 255, 255, 255)), BorderThickness = new Thickness(1),
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+            Child = Row(HorizontalAlignment.Left,
+                new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 11, Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center },
+                song, prev, play, next),
+        };
+
+        sound = IconButton("", "Som", ControlCenter.Toggle);
+        net = IconButton("", "Central de controle", ControlCenter.Toggle);
+
+        // Clock + bell are one button; while the notification panel is open the clock moves into it (big).
+        badge.Fill = App.Config.AccentBrush;
+        var bell = new Grid { VerticalAlignment = VerticalAlignment.Center, Children = { new TextBlock { Text = "", FontSize = 14 }, badge } };
+        var notif = new Button
+        {
+            Style = (Style)Application.Current.Resources["Glass"], ToolTip = "Notificações",
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { clock, bell } },
+        };
+        notif.Click += (_, _) => NotificationCenter.Toggle();
+        NotificationCenter.OpenChanged += open => clock.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 0 : 1, TimeSpan.FromMilliseconds(200)));
+
+        var left = Row(HorizontalAlignment.Left, menu, title);
+        var right = Row(HorizontalAlignment.Right, chevron, media, battery, sound, net, notif);
 
         var grid = new Grid();
         grid.Children.Add(left);
-        grid.Children.Add(clock);
         grid.Children.Add(right);
         var surface = Surface(grid);
         surface.Padding = new Thickness(6, 0, 6, 0);
@@ -82,11 +88,36 @@ sealed class TopBar : ShellWindow
     protected override double ThicknessDip => 34;
     protected override void Place(Native.RECT r) => MoveTo(r.Left, r.Top, r.Right - r.Left, r.Bottom - r.Top);
 
+    /// The ≡ button: search, Launchpad, DomGlass settings, quit.
+    static void OpenMenu(Button anchor)
+    {
+        var m = new ContextMenu { PlacementTarget = anchor, Placement = System.Windows.Controls.Primitives.PlacementMode.Bottom };
+        m.Items.Add(Item("Pesquisar", "", Launcher.Toggle));
+        m.Items.Add(Item("Launchpad", "", Launchpad.Toggle));
+        m.Items.Add(new Separator());
+        m.Items.Add(Item("Configurações do DomGlass", "", SettingsWindow.Open));
+        m.Items.Add(Item("Sair do DomGlass", "", () => App.Current.Shutdown()));
+        m.IsOpen = true;
+
+        static MenuItem Item(string text, string glyph, Action click)
+        {
+            var i = new MenuItem { Header = text, Icon = new TextBlock { Text = glyph, FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets") } };
+            i.Click += (_, _) => click();
+            return i;
+        }
+    }
+
+    static Button Small(string glyph, string tip, Action click)
+    {
+        var b = IconButton(glyph, tip, click);
+        b.FontSize = 11;
+        b.Padding = new Thickness(5, 3, 5, 3);
+        return b;
+    }
+
     void Tick()
     {
-        if (netTick++ % 10 == 0) { net.Content = NetGlyph(); _ = RefreshBadge(); }
-        if (netTick % 2 == 0) _ = RefreshMedia();
-        clock.Text = DateTime.Now.ToString("ddd d 'de' MMM   HH:mm", Br);
+        clock.Text = DateTime.Now.ToString("ddd d 'de' MMM  HH:mm", Br);
 
         var fg = Native.GetForegroundWindow();
         title.Text = WindowList.IsAppWindow(fg) && WindowList.IsOn(fg, Screen) ? WindowList.Title(fg) : "";
@@ -95,9 +126,19 @@ sealed class TopBar : ShellWindow
         battery.Text = p.BatteryChargeStatus.HasFlag(Forms.BatteryChargeStatus.NoSystemBattery)
             ? ""
             : $"{(int)(p.BatteryLifePercent * 100)}%{(p.PowerLineStatus == Forms.PowerLineStatus.Online ? " ⚡" : "")}";
+
+        if (tick % 4 == 0) Volume.Reload(); // default output may change (headset, USB)
+        sound.Content = SoundGlyph(Volume.Muted ? 0 : Volume.Level);
+        if (tick % 10 == 0) { net.Content = NetGlyph(); _ = RefreshBadge(); }
+        if (tick % 2 == 0) _ = RefreshMedia();
+        tick++;
     }
 
-    // Cabo, Wi-Fi ou sem rede, pela interface ativa com gateway.
+    /// Speaker with 0–3 waves following the current level.
+    public static string SoundGlyph(double level) =>
+        level <= 0.001 ? "" : level < 0.34 ? "" : level < 0.67 ? "" : "";
+
+    // Cable, Wi-Fi or offline, from the active interface with a gateway.
     static string NetGlyph()
     {
         var up = NetworkInterface.GetAllNetworkInterfaces().Where(n => n.OperationalStatus == OperationalStatus.Up
@@ -116,15 +157,17 @@ sealed class TopBar : ShellWindow
         try
         {
             session = await Media.Current();
-            GlobalSystemMediaTransportControlsSessionMediaProperties? p = null;
-            try { if (session != null) p = await session.TryGetMediaPropertiesAsync(); } catch { }
-            bool has = p != null && !string.IsNullOrWhiteSpace(p.Title);
+            GlobalSystemMediaTransportControlsSessionMediaProperties? props = null;
+            try { if (session != null) props = await session.TryGetMediaPropertiesAsync(); } catch { }
+            bool has = props != null && !string.IsNullOrWhiteSpace(props.Title);
             media.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
             if (!has) return;
-            song.Text = string.IsNullOrWhiteSpace(p!.Artist) ? p.Title : $"{p.Title} · {p.Artist}";
-            media.ToolTip = song.Text;
-            bool playing = session!.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            play.Content = playing ? "" : "";
+            song.Text = props!.Title;
+            media.ToolTip = string.IsNullOrWhiteSpace(props.Artist) ? props.Title : $"{props.Title} · {props.Artist}";
+            var info = session!.GetPlaybackInfo();
+            play.Content = info?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing ? "" : "";
+            prev.Visibility = info?.Controls.IsPreviousEnabled == true ? Visibility.Visible : Visibility.Collapsed;
+            next.Visibility = info?.Controls.IsNextEnabled == true ? Visibility.Visible : Visibility.Collapsed;
         }
         finally { busy = false; }
     }
