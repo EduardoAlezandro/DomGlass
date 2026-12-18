@@ -20,7 +20,6 @@ sealed class Launcher : GlassPopup
         if (instance!.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
-    const double W = 720, H = 560;
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     readonly TextBox box;
     readonly TextBlock hint;
@@ -82,6 +81,24 @@ sealed class Launcher : GlassPopup
             _ = Search(box.Text);
         };
         box.PreviewKeyDown += OnKey;
+
+        // Resizable by the edges (size kept for next time) and movable by dragging any empty area.
+        ResizeMode = ResizeMode.CanResize;
+        MinWidth = 480; MinHeight = 320;
+        System.Windows.Shell.WindowChrome.SetWindowChrome(this, new System.Windows.Shell.WindowChrome
+        {
+            CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(8), UseAeroCaptionButtons = false,
+        });
+        root.MouseLeftButtonDown += (_, e) => { if (e.OriginalSource is not TextBox and not ScrollViewer) try { DragMove(); } catch { } };
+        IsVisibleChanged += (_, _) =>
+        {
+            Dock.Held = IsVisible; // the dock rises with the search
+            if (IsVisible || ActualWidth < MinWidth) return;
+            if (Math.Abs(ActualWidth - App.Config.SearchWidth) < 1 && Math.Abs(ActualHeight - App.Config.SearchHeight) < 1) return;
+            App.Config.SearchWidth = ActualWidth;
+            App.Config.SearchHeight = ActualHeight;
+            App.Config.Save();
+        };
         list.PreviewMouseLeftButtonUp += (_, e) =>
         {
             if (ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Result { IsHeader: false } r })
@@ -111,7 +128,7 @@ sealed class Launcher : GlassPopup
         box.Clear();
         _ = Search("");
         var (wa, s) = UnderMouse();
-        int w = (int)(W * s), h = (int)(H * s);
+        int w = (int)(App.Config.SearchWidth * s), h = (int)(App.Config.SearchHeight * s);
         ShowAt(wa.X + (wa.Width - w) / 2, wa.Y + (int)(wa.Height * 0.12), w, h);
         box.Focus();
         Keyboard.Focus(box);

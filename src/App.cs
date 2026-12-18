@@ -45,6 +45,7 @@ sealed class App : Application
         Launcher.Warm();
         ControlCenter.Warm();
         NotificationCenter.Warm();
+        Tray.Start();
         WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));
     }
 
@@ -74,6 +75,7 @@ sealed class App : Application
 
     protected override void OnExit(ExitEventArgs e)
     {
+        Tray.Stop();
         foreach (var w in shells) w.Close();
         Taskbar.Restore();
     }
@@ -329,9 +331,21 @@ static class Taskbar
 {
     static int? original;
 
+    /// Explorer's main taskbar. Not FindWindow: the tray host (ManagedShell) owns a Shell_TrayWnd in our own process.
+    static IntPtr Main()
+    {
+        var h = IntPtr.Zero;
+        while ((h = Native.FindWindowEx(IntPtr.Zero, h, "Shell_TrayWnd", null)) != IntPtr.Zero)
+        {
+            Native.GetWindowThreadProcessId(h, out var pid);
+            if (pid != Environment.ProcessId) return h;
+        }
+        return IntPtr.Zero;
+    }
+
     static IEnumerable<IntPtr> All()
     {
-        var main = Native.FindWindow("Shell_TrayWnd", null);
+        var main = Main();
         if (main != IntPtr.Zero) yield return main;
         var s = IntPtr.Zero;
         while ((s = Native.FindWindowEx(IntPtr.Zero, s, "Shell_SecondaryTrayWnd", null)) != IntPtr.Zero) yield return s;
@@ -342,7 +356,7 @@ static class Taskbar
         if (original is null)
         {
             // Autohide first so the hidden taskbar stops reserving screen space.
-            var abd = Native.NewAbd(Native.FindWindow("Shell_TrayWnd", null));
+            var abd = Native.NewAbd(Main());
             original = (int)Native.SHAppBarMessage(Native.ABM_GETSTATE, ref abd);
             abd.lParam = Native.ABS_AUTOHIDE;
             Native.SHAppBarMessage(Native.ABM_SETSTATE, ref abd);
@@ -353,7 +367,7 @@ static class Taskbar
     public static void Restore()
     {
         if (original is not int state) return;
-        var abd = Native.NewAbd(Native.FindWindow("Shell_TrayWnd", null));
+        var abd = Native.NewAbd(Main());
         abd.lParam = state;
         Native.SHAppBarMessage(Native.ABM_SETSTATE, ref abd);
         original = null;

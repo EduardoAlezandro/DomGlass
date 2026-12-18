@@ -266,4 +266,41 @@ static class ShellIcons
         }
         return Cache[name] = src;
     }
+
+    [ComImport, Guid("bcc18b79-ba16-442f-80c4-8a59c30c463b"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    interface IShellItemImageFactory { [PreserveSig] int GetImage(SIZE size, int flags, out IntPtr bitmap); }
+    [StructLayout(LayoutKind.Sequential)] struct SIZE { public int cx, cy; }
+    [StructLayout(LayoutKind.Sequential)] struct BITMAP { public int bmType, bmWidth, bmHeight, bmWidthBytes; public ushort bmPlanes, bmBitsPixel; public IntPtr bmBits; }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, PreserveSig = false)]
+    static extern void SHCreateItemFromParsingName(string path, IntPtr bc, [In] ref Guid riid, [MarshalAs(UnmanagedType.Interface)] out IShellItemImageFactory item);
+    [DllImport("gdi32.dll")] static extern int GetObject(IntPtr h, int size, out BITMAP bm);
+    [DllImport("gdi32.dll")] static extern bool DeleteObject(IntPtr h);
+
+    static readonly Dictionary<string, ImageSource?> LargeCache = new(StringComparer.OrdinalIgnoreCase);
+
+    /// Crisp big icon (Launchpad): the shell renders it at the requested size, alpha kept.
+    public static ImageSource? Large(string name, int px)
+    {
+        if (LargeCache.TryGetValue(name, out var c)) return c;
+        ImageSource? src = null;
+        try
+        {
+            var iid = typeof(IShellItemImageFactory).GUID;
+            SHCreateItemFromParsingName(name, IntPtr.Zero, ref iid, out var f);
+            if (f.GetImage(new SIZE { cx = px, cy = px }, 0x5, out var hbm) == 0) // SIIGBF_BIGGERSIZEOK | SIIGBF_ICONONLY
+            {
+                try
+                {
+                    GetObject(hbm, Marshal.SizeOf<BITMAP>(), out var bm);
+                    var bmp = BitmapSource.Create(bm.bmWidth, bm.bmHeight, 96, 96, PixelFormats.Pbgra32, null, bm.bmBits, bm.bmWidthBytes * bm.bmHeight, bm.bmWidthBytes);
+                    // DIB sections come bottom-up: flip back.
+                    src = new TransformedBitmap(bmp, new ScaleTransform(1, -1));
+                    src.Freeze();
+                }
+                finally { DeleteObject(hbm); }
+            }
+        }
+        catch { }
+        return LargeCache[name] = src ?? Get(name);
+    }
 }

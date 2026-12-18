@@ -27,7 +27,8 @@ static class Notifications
     }
 
     public static void Remove(uint id) { try { listener?.RemoveNotification(id); } catch { } }
-    public static void Clear() { try { listener?.ClearNotifications(); } catch { } }
+    /// ClearNotifications() is a no-op for an unpackaged app; removing each one by id works.
+    public static async Task Clear() { foreach (var n in await Get()) Remove(n.Id); }
 
     /// Title + body lines of a toast.
     public static (string Title, string Body) Text(UserNotification n)
@@ -75,6 +76,8 @@ sealed class NotificationCenter : GlassPopup
     readonly StackPanel list = new();
     readonly TextBlock empty = new() { Text = "Nenhuma notificação", Opacity = 0.55, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 28, 0, 28) };
     readonly Button clear;
+    readonly TextBlock clock = new() { FontSize = 46, FontWeight = FontWeights.Light, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 6, 0, 0) };
+    readonly TextBlock date = new() { FontSize = 14, Opacity = 0.8, HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 16) };
     readonly ScrollViewer scroll;
     readonly System.Windows.Threading.DispatcherTimer poll = new() { Interval = TimeSpan.FromSeconds(2) };
     string shown = "";
@@ -86,25 +89,51 @@ sealed class NotificationCenter : GlassPopup
 
         var header = new DockPanel { Margin = new Thickness(6, 2, 2, 8) };
         clear = new Button { Content = "Limpar tudo", Style = (Style)Application.Current.Resources["Glass"], FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 12, Padding = new Thickness(10, 4, 10, 4) };
-        clear.Click += (_, _) => { Notifications.Clear(); _ = Refresh(); };
+        clear.Click += async (_, _) =>
+        {
+            // Cards slide out one after another, then the list really empties.
+            int i = 0;
+            foreach (UIElement card in list.Children)
+            {
+                var d = TimeSpan.FromMilliseconds(40 * i++);
+                card.BeginAnimation(OpacityProperty, new DoubleAnimation(0, TimeSpan.FromMilliseconds(180)) { BeginTime = d });
+                card.RenderTransform = new TranslateTransform();
+                card.RenderTransform.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(60, TimeSpan.FromMilliseconds(180)) { BeginTime = d });
+            }
+            await Notifications.Clear();
+            await Task.Delay(180 + 40 * i);
+            shown = "";
+            await Refresh();
+        };
         DockPanel.SetDock(clear, System.Windows.Controls.Dock.Right);
         header.Children.Add(clear);
         header.Children.Add(new TextBlock { Text = "Notificações", FontSize = 15, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
 
         scroll = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto, HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled };
         var root = new StackPanel { Margin = new Thickness(10) };
+        root.Children.Add(clock);
+        root.Children.Add(date);
         root.Children.Add(header);
         root.Children.Add(empty);
         root.Children.Add(scroll);
         Content = ShellWindow.Surface(root, 8);
 
         // New toasts while the panel is open show up without reopening it.
-        poll.Tick += (_, _) => _ = Refresh();
+        poll.Tick += (_, _) => { Tick(); _ = Refresh(); };
         IsVisibleChanged += (_, _) => { if (IsVisible) poll.Start(); else poll.Stop(); };
+    }
+
+    void Tick()
+    {
+        var now = DateTime.Now;
+        clock.Text = now.ToString("HH:mm");
+        var d = now.ToString("dddd, d 'de' MMMM", new System.Globalization.CultureInfo("pt-BR"));
+        date.Text = char.ToUpper(d[0]) + d[1..];
     }
 
     async void Open()
     {
+        Tick();
         var (wa, s) = UnderMouse();
         scroll.MaxHeight = wa.Height / s - 120;
         await Refresh();

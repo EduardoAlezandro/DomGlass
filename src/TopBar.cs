@@ -48,7 +48,16 @@ sealed class TopBar : ShellWindow
                 IconButton("", "Próxima", () => Control(m => m.TrySkipNextAsync()))),
         };
 
+        // Chevron points down to the flyout and turns over while it is open.
+        var chevron = IconButton("", "Apps em segundo plano", TrayFlyout.Toggle);
+        var turn = new RotateTransform();
+        chevron.RenderTransformOrigin = new Point(0.5, 0.5);
+        chevron.RenderTransform = turn;
+        TrayFlyout.OpenChanged += open => turn.BeginAnimation(RotateTransform.AngleProperty,
+            new System.Windows.Media.Animation.DoubleAnimation(open ? 180 : 0, TimeSpan.FromMilliseconds(220)) { EasingFunction = new System.Windows.Media.Animation.CubicEase() });
+
         var right = Row(HorizontalAlignment.Right,
+            chevron,
             media,
             battery,
             net = IconButton("", "Central de controle", ControlCenter.Toggle),

@@ -2,6 +2,7 @@ using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Threading;
 using Forms = System.Windows.Forms;
 
@@ -22,6 +23,8 @@ sealed class Dock : ShellWindow
     readonly DispatcherTimer anim = new() { Interval = TimeSpan.FromMilliseconds(15) };
     const int Frames = 10;
     bool shown = true;
+    /// Search or Launchpad open: every dock stays up.
+    public static bool Held;
     int dockX, dockW, dockH, shownY, hiddenY, curY, fromY, toY, frame;
     DateTime lastNear = DateTime.Now;
 
@@ -51,9 +54,9 @@ sealed class Dock : ShellWindow
         bool atEdge = onScreen && p.Y >= b.Bottom - 2;
         bool overDock = onScreen && shown && p.X >= dockX - 24 && p.X <= dockX + dockW + 24 && p.Y >= shownY - 24;
         bool menuOpen = items.Children.OfType<Button>().Any(x => x.ContextMenu?.IsOpen == true);
-        if (atEdge || overDock || menuOpen) lastNear = DateTime.Now;
+        if (atEdge || overDock || menuOpen || Held) lastNear = DateTime.Now;
 
-        if (!shown && atEdge) Slide(true);
+        if (!shown && (atEdge || Held)) Slide(true);
         else if (shown && (DateTime.Now - lastNear).TotalMilliseconds > 700) Slide(false);
     }
 
@@ -100,6 +103,8 @@ sealed class Dock : ShellWindow
         items.Children.Clear();
         foreach (var (exe, pinned) in groups)
             items.Children.Add(Item(exe, pins.FirstOrDefault(p => Ci.Equals(p.Exe, exe)), wins.Where(w => Ci.Equals(w.Exe, exe)).ToList(), fg));
+        items.Children.Add(new Border { Width = 1, Height = 36, Margin = new Thickness(6, 0, 6, 0), Background = new System.Windows.Media.SolidColorBrush(System.Windows.Media.Color.FromArgb(0x40, 255, 255, 255)) });
+        items.Children.Add(LaunchpadItem());
 
         items.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
         var surface = (UIElement)Content; // measure the whole glass (padding + rim), not just the icons, so it centers exactly
@@ -145,6 +150,29 @@ sealed class Dock : ShellWindow
             () => wins.ForEach(x => Native.PostMessage(x.Hwnd, Native.WM_CLOSE, IntPtr.Zero, IntPtr.Zero))));
         if (menu.Items.Count > 0) btn.ContextMenu = menu;
         return btn;
+    }
+
+    /// Last item: rounded accent tile with a 3x3 grid, opens the Launchpad.
+    static UIElement LaunchpadItem()
+    {
+        var accent = ((System.Windows.Media.SolidColorBrush)App.Config.AccentBrush).Color;
+        var tile = new Border
+        {
+            Width = 34, Height = 34, CornerRadius = new CornerRadius(9),
+            Background = new System.Windows.Media.LinearGradientBrush(
+                System.Windows.Media.Color.FromArgb(0xFF, (byte)Math.Min(255, accent.R + 50), (byte)Math.Min(255, accent.G + 50), (byte)Math.Min(255, accent.B + 50)), accent, 90),
+            Child = new UniformGrid
+            {
+                Rows = 3, Columns = 3, Margin = new Thickness(8),
+                Children = { Dot(), Dot(), Dot(), Dot(), Dot(), Dot(), Dot(), Dot(), Dot() },
+            },
+        };
+        var stack = new StackPanel { Children = { tile, new Border { Height = 4, Margin = new Thickness(0, 4, 0, 0) } } };
+        var btn = new Button { Content = stack, Padding = new Thickness(7, 6, 7, 3), ToolTip = "Launchpad", Style = (Style)Application.Current.Resources["DockItem"] };
+        btn.Click += (_, _) => Launchpad.Toggle();
+        return btn;
+
+        static UIElement Dot() => new Border { Width = 4, Height = 4, CornerRadius = new CornerRadius(2), Background = System.Windows.Media.Brushes.White };
     }
 
     static void Activate(string exe, List<AppWindow> wins)
