@@ -67,6 +67,38 @@ sealed class App : Application
         NotificationCenter.Warm();
         Tray.Start();
         WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));
+        StartupLog();
+    }
+
+    /// %LOCALAPPDATA%\DomGlass\inicio.log: when the process started (seconds since boot, login screen included),
+    /// how long until the bar and dock were on screen, and private RAM at 1 and 5 minutes.
+    /// The first minute runs at above-normal priority so the shell wins the CPU over the other apps starting at logon.
+    void StartupLog()
+    {
+        var me = System.Diagnostics.Process.GetCurrentProcess();
+        var started = me.StartTime;
+        double bootS = (Environment.TickCount64 - (DateTime.Now - started).TotalMilliseconds) / 1000;
+        try { me.PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch { }
+        var file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DomGlass", "inicio.log");
+        void Log(string text)
+        {
+            try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!); System.IO.File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}"); }
+            catch { /* the log is diagnostics only */ }
+        }
+        Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
+            Log($"iniciou {bootS:0.0} s depois do boot; barra e dock prontos em {(DateTime.Now - started).TotalMilliseconds:0} ms"));
+        foreach (var min in new[] { 1, 5 })
+        {
+            var t = new DispatcherTimer { Interval = started.AddMinutes(min) - DateTime.Now };
+            t.Tick += (_, _) =>
+            {
+                t.Stop();
+                if (min == 1) try { me.PriorityClass = System.Diagnostics.ProcessPriorityClass.Normal; } catch { }
+                me.Refresh();
+                Log($"RAM aos {min} min: {me.PrivateMemorySize64 / 1048576} MB privados, {me.WorkingSet64 / 1048576} MB working set");
+            };
+            t.Start();
+        }
     }
 
     public void Rebuild()

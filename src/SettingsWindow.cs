@@ -169,16 +169,68 @@ sealed class SettingsWindow : Window
     }
 }
 
+/// Start with Windows, ahead of everything else: a Task Scheduler logon task fires as the user logs on, before Explorer
+/// works through the Run key (Steam, Discord...). Creating it needs admin once (one UAC prompt); if declined, falls back
+/// to the Run key, which needs no admin but starts alongside the other startup apps.
 static class Startup
 {
-    const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run";
+    const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run", Task = "DomGlass";
 
-    public static bool Enabled => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("DomGlass") != null;
+    static bool HasRunKey => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("DomGlass") != null;
+    static bool HasTask => Schtasks(false, "/query", "/tn", Task) == 0;
+    public static bool Enabled => HasTask || HasRunKey;
 
     public static void Set(bool on)
     {
+        if (on == Enabled && (!on || HasTask)) return; // nothing to change: no UAC prompt for a plain Save
+        if (on && CreateTask()) { RemoveRunKey(); return; }
+        if (!on && HasTask) Schtasks(true, "/delete", "/tn", Task, "/f");
         using var key = Registry.CurrentUser.CreateSubKey(Run);
         if (on) key.SetValue("DomGlass", $"\"{Environment.ProcessPath}\"");
-        else key.DeleteValue("DomGlass", false);
+        else RemoveRunKey();
+    }
+
+    static void RemoveRunKey() { using var key = Registry.CurrentUser.CreateSubKey(Run); key.DeleteValue("DomGlass", false); }
+
+    /// Logon trigger for this user only, no delay, priority 4 (the default 7 is below normal and would start late),
+    /// runs as the user without elevation, never killed for running long or on battery.
+    static bool CreateTask()
+    {
+        string user = System.Security.SecurityElement.Escape(System.Security.Principal.WindowsIdentity.GetCurrent().Name);
+        string xml = $"""
+            <?xml version="1.0" encoding="UTF-16"?>
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <Triggers><LogonTrigger><Enabled>true</Enabled><UserId>{user}</UserId></LogonTrigger></Triggers>
+              <Principals><Principal id="Author"><UserId>{user}</UserId><LogonType>InteractiveToken</LogonType><RunLevel>LeastPrivilege</RunLevel></Principal></Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries><StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <ExecutionTimeLimit>PT0S</ExecutionTimeLimit><Priority>4</Priority>
+              </Settings>
+              <Actions Context="Author"><Exec><Command>{System.Security.SecurityElement.Escape(Environment.ProcessPath)}</Command></Exec></Actions>
+            </Task>
+            """;
+        var file = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "DomGlass-task.xml");
+        System.IO.File.WriteAllText(file, xml, System.Text.Encoding.Unicode);
+        try { return Schtasks(true, "/create", "/tn", Task, "/xml", file, "/f") == 0 && HasTask; }
+        finally { try { System.IO.File.Delete(file); } catch { } }
+    }
+
+    /// elevated: through UAC (needed to create or delete a logon task). Returns the exit code, -1 if declined or failed.
+    static int Schtasks(bool elevated, params string[] args)
+    {
+        try
+        {
+            var psi = new System.Diagnostics.ProcessStartInfo("schtasks.exe")
+            {
+                UseShellExecute = elevated, Verb = elevated ? "runas" : "", CreateNoWindow = true,
+                WindowStyle = System.Diagnostics.ProcessWindowStyle.Hidden,
+                Arguments = string.Join(" ", args.Select(a => a.Contains(' ') ? $"\"{a}\"" : a)),
+            };
+            using var p = System.Diagnostics.Process.Start(psi)!;
+            p.WaitForExit(15000);
+            return p.HasExited ? p.ExitCode : -1;
+        }
+        catch { return -1; } // UAC declined
     }
 }
