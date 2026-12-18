@@ -169,25 +169,30 @@ sealed class SettingsWindow : Window
     }
 }
 
-/// Start with Windows, ahead of the other startup apps: a Task Scheduler logon task fires as the user logs on, before Explorer
-/// works through the Run key (Steam, Discord...). Creating it needs admin once (one UAC prompt); if declined, falls back
-/// to the Run key, which needs no admin but starts alongside the other startup apps.
+/// Start with Windows. The Run key is always written: it needs no admin, so it cannot fail, and it is the guarantee.
+/// On top of it, a Task Scheduler logon task (one UAC prompt) starts DomGlass as the user logs on, before Explorer
+/// works through the Run key (Steam, Discord...). Both firing is fine: the single-instance mutex drops the second.
+/// Every change is written to inicio.log, so a startup that did not happen can be traced to what was registered.
 static class Startup
 {
     const string Run = @"Software\Microsoft\Windows\CurrentVersion\Run", Task = "DomGlass";
 
-    static bool HasRunKey => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("DomGlass") != null;
+    static bool HasRunKey => Registry.CurrentUser.OpenSubKey(Run)?.GetValue("DomGlass") is string v && v.Contains(Environment.ProcessPath!, StringComparison.OrdinalIgnoreCase);
     static bool HasTask => Schtasks(false, "/query", "/tn", Task) == 0;
-    public static bool Enabled => HasTask || HasRunKey;
+    public static bool Enabled => HasRunKey || HasTask;
 
-    public static void Set(bool on)
+    /// withTask: also create the logon task (asks UAC). `--startup on` from the command line skips it: no prompt.
+    public static void Set(bool on, bool withTask = true)
     {
-        if (on == Enabled && (!on || HasTask)) return; // nothing to change: no UAC prompt for a plain Save
-        if (on && CreateTask()) { RemoveRunKey(); return; }
-        if (!on && HasTask) Schtasks(true, "/delete", "/tn", Task, "/f");
-        using var key = Registry.CurrentUser.CreateSubKey(Run);
-        if (on) key.SetValue("DomGlass", $"\"{Environment.ProcessPath}\"");
-        else RemoveRunKey();
+        using (var key = Registry.CurrentUser.CreateSubKey(Run))
+        {
+            if (on) key.SetValue("DomGlass", $"\"{Environment.ProcessPath}\"");
+            else key.DeleteValue("DomGlass", false);
+        }
+        bool task = HasTask;
+        if (on && !task && withTask) task = CreateTask();
+        if (!on && task) task = Schtasks(true, "/delete", "/tn", Task, "/f") != 0;
+        App.Log($"iniciar com o Windows: {(on ? "ligado" : "desligado")}; chave Run {(HasRunKey ? "gravada" : "ausente")}, tarefa de logon {(task ? "criada" : "ausente")}");
     }
 
     static void RemoveRunKey() { using var key = Registry.CurrentUser.CreateSubKey(Run); key.DeleteValue("DomGlass", false); }

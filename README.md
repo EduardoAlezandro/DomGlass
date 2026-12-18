@@ -31,6 +31,7 @@ dotnet build -c Release
 | `DomGlass.exe` | Inicia (só uma instância) |
 | `DomGlass.exe --exit` | Fecha a instância que está rodando e devolve a barra de tarefas |
 | `DomGlass.exe --open search` | Abre um painel na instância em execução (`search`, `launchpad`, `control`, `notifications`, `tray`, `previews`) |
+| `DomGlass.exe --startup on` / `off` | Liga ou desliga o iniciar com o Windows (chave de inicialização do usuário, sem pedir admin). Pela tela de configurações, também cria a tarefa de logon que abre antes dos outros apps (pede UAC uma vez) |
 | `DomGlass.exe --selftest` | Testa a lógica de agrupamento do dock, a escolha de monitores e a busca do índice de arquivos (código de saída 0 = ok) |
 | `DomGlass.exe --indexbench <busca>` | Varre os discos e mostra entradas, tempo de varredura, memória do índice, tempo da busca e os 10 primeiros resultados |
 

@@ -17,6 +17,9 @@ sealed class App : Application
         if (bench >= 0) return IndexBench(string.Join(' ', args.Skip(bench + 1)));
         using var exitSignal = new EventWaitHandle(false, EventResetMode.AutoReset, "DomGlass.Exit");
         if (args.Contains("--exit")) { exitSignal.Set(); return 0; }
+        // `DomGlass.exe --startup on|off`: start with Windows from the command line (Run key only, no UAC prompt).
+        int st = Array.IndexOf(args, "--startup");
+        if (st >= 0 && st + 1 < args.Length) { DomGlass.Startup.Set(args[st + 1] == "on", withTask: false); return DomGlass.Startup.Enabled == (args[st + 1] == "on") ? 0 : 1; }
         // `DomGlass.exe --open search|launchpad|control|notifications|tray|previews` opens a panel in the running instance (tests without touching mouse/keyboard).
         int open = Array.IndexOf(args, "--open");
         if (open >= 0 && open + 1 < args.Length && Panels.ContainsKey(args[open + 1]))
@@ -75,18 +78,20 @@ sealed class App : Application
     /// %LOCALAPPDATA%\DomGlass\inicio.log: when the process started (seconds since boot, login screen included),
     /// how long until the bar and dock were on screen, and private RAM at 1 and 5 minutes.
     /// The first minute runs at above-normal priority so the shell wins the CPU over the other apps starting at logon.
+    /// One timestamped line in %LOCALAPPDATA%\DomGlass\inicio.log (startup time, RAM, start-with-Windows changes).
+    public static void Log(string text)
+    {
+        var file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DomGlass", "inicio.log");
+        try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!); System.IO.File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}"); }
+        catch { /* the log is diagnostics only */ }
+    }
+
     void StartupLog()
     {
         var me = System.Diagnostics.Process.GetCurrentProcess();
         var started = me.StartTime;
         double bootS = (Environment.TickCount64 - (DateTime.Now - started).TotalMilliseconds) / 1000;
         try { me.PriorityClass = System.Diagnostics.ProcessPriorityClass.AboveNormal; } catch { }
-        var file = System.IO.Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "DomGlass", "inicio.log");
-        void Log(string text)
-        {
-            try { System.IO.Directory.CreateDirectory(System.IO.Path.GetDirectoryName(file)!); System.IO.File.AppendAllText(file, $"{DateTime.Now:yyyy-MM-dd HH:mm:ss} {text}{Environment.NewLine}"); }
-            catch { /* the log is diagnostics only */ }
-        }
         Dispatcher.BeginInvoke(DispatcherPriority.ApplicationIdle, () =>
             Log($"iniciou {bootS:0.0} s depois do boot; barra e dock prontos em {(DateTime.Now - started).TotalMilliseconds:0} ms"));
         foreach (var min in new[] { 1, 5 })
