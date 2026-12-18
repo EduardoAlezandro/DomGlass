@@ -1,14 +1,22 @@
 using System.Diagnostics;
+using System.Net.NetworkInformation;
+using System.Runtime.InteropServices;
 using System.Windows;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
+using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
+using System.Windows.Shapes;
+using System.Windows.Threading;
 using Windows.Devices.Radios;
 using Windows.Media.Control;
 using Forms = System.Windows.Forms;
 
 namespace DomGlass;
 
-/// Control center under the top bar: Wi-Fi, Bluetooth, dark mode, volume, brightness, media and power.
+/// Control center under the top bar, one clean glass sheet: network, Bluetooth, sound, brightness,
+/// quick toggles, now playing, system load and power.
 sealed class ControlCenter : GlassPopup
 {
     static ControlCenter? instance;
@@ -19,127 +27,176 @@ sealed class ControlCenter : GlassPopup
         if (instance!.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
-    const double W = 360;
+    const double W = 430;
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
-    static readonly Brush CardFill = Frozen(0x0F), CardRim = Frozen(0x1C), OffFill = Frozen(0x24);
-    static readonly Color OffColor = Color.FromArgb(0x24, 0xFF, 0xFF, 0xFF);
+    static readonly Brush Divider = Frozen(0x1E);
 
-    readonly StackPanel root = new() { Margin = new Thickness(8) };
-    readonly Tile wifi, bluetooth, dark;
-    readonly Slider volume = new() { Minimum = 0, Maximum = 100, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center };
-    readonly Slider bright = new() { Minimum = 0, Maximum = 100, IsMoveToPointEnabled = true, VerticalAlignment = VerticalAlignment.Center };
-    readonly Button mute;
-    readonly Border brightCard, mediaCard;
+    readonly StackPanel root = new() { Margin = new Thickness(18, 14, 18, 12) };
+    readonly Switch wifiSwitch, btSwitch;
+    readonly TextBlock netGlyph = Glyph("", 18), netName = Title(""), netSub = Sub("");
+    readonly TextBlock btSub = Sub("");
+    readonly Meter volume, bright;
+    readonly TextBlock soundGlyph = Glyph("", 18), device = Sub("Saída de áudio"), volumePct = Pct(), brightPct = Pct();
+    readonly FrameworkElement brightRow, mediaRow;
+    readonly QuickToggle dark, awake, airplane, mute;
     readonly TextBlock mediaTitle = new() { FontWeight = FontWeights.SemiBold, TextTrimming = TextTrimming.CharacterEllipsis };
-    readonly TextBlock mediaArtist = new() { Opacity = 0.7, FontSize = 12, TextTrimming = TextTrimming.CharacterEllipsis };
+    readonly TextBlock mediaArtist = Sub("");
     readonly Button playPause;
-    readonly TextBlock battery = new() { Opacity = 0.8, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+    readonly Stat cpu = new("Processador"), mem = new("Memória"), gpu = new("Gráficos");
+    readonly TextBlock battery = Sub("");
 
-    readonly System.Windows.Threading.DispatcherTimer poll = new() { Interval = TimeSpan.FromMilliseconds(250) };
-    bool darkOn;
-    int syncTick;
+    readonly DispatcherTimer poll = new() { Interval = TimeSpan.FromMilliseconds(250) };
     Radio? wifiRadio, btRadio;
     GlobalSystemMediaTransportControlsSession? media;
-    bool loading;
+    bool darkOn, awakeOn;
+    int tick;
     double brightTarget = -1;
     int brightWorker;
 
     ControlCenter()
     {
-        // Without a radio (desktop on cable) the tile shows the wired connection and opens its settings.
-        wifi = new Tile("", "Wi-Fi", async () =>
-        {
-            if (wifiRadio != null) { await Wireless.Toggle(wifiRadio); await RefreshRadios(); }
-            else { Hide(); Open("ms-settings:network"); }
-        });
-        bluetooth = new Tile("", "Bluetooth", async () =>
-        {
-            if (btRadio != null) { await Wireless.Toggle(btRadio); await RefreshRadios(); }
-            else { Hide(); Open("ms-settings:bluetooth"); }
-        });
-        SizeToContent = SizeToContent.Height; // rows that appear later (media, brightness) grow the panel downward
         Width = W;
-        // Volume keys on the keyboard change the level behind our back: follow it while the panel is open.
-        poll.Tick += (_, _) => SyncVolume();
-        IsVisibleChanged += (_, _) => { if (IsVisible) poll.Start(); else poll.Stop(); };
-        // The tile flips instantly; writing the theme and notifying every open window (slow) happens off the UI thread.
-        dark = new Tile("", "Modo escuro", () =>
+        SizeToContent = SizeToContent.Height;
+
+        // Header
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 12) };
+        var headIcons = new StackPanel { Orientation = Orientation.Horizontal };
+        headIcons.Children.Add(Flat("", "Configurações do Windows", () => Launch("ms-settings:")));
+        headIcons.Children.Add(Flat("", "Tela", () => Launch("ms-settings:display")));
+        DockPanel.SetDock(headIcons, System.Windows.Controls.Dock.Right);
+        header.Children.Add(headIcons);
+        header.Children.Add(new TextBlock { Text = "Controles", FontSize = 17, FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center });
+        root.Children.Add(header);
+
+        // Network | Bluetooth
+        wifiSwitch = new Switch(async on => { if (wifiRadio != null) { await Wireless.Toggle(wifiRadio); await RefreshRadios(); } });
+        btSwitch = new Switch(async on => { if (btRadio != null) { await Wireless.Toggle(btRadio); await RefreshRadios(); } });
+        var net = Half(netGlyph, netName, netSub, wifiSwitch, () => Launch("ms-settings:network"));
+        var bt = Half(Glyph("", 18), Title("Bluetooth"), btSub, btSwitch, () => Launch("ms-settings:bluetooth"));
+        var pair = new Grid { ColumnDefinitions = { new(), new() { Width = new GridLength(14) }, new() } };
+        Grid.SetColumn(bt, 2);
+        pair.Children.Add(net);
+        pair.Children.Add(bt);
+        root.Children.Add(pair);
+        root.Children.Add(Line());
+
+        // Sound
+        volume = new Meter(v => { Volume.Level = v; if (Volume.Muted) Volume.Muted = false; ShowVolume(); });
+        soundGlyph.Cursor = Cursors.Hand;
+        soundGlyph.MouseLeftButtonUp += (_, _) => { Volume.Muted = !Volume.Muted; ShowVolume(); };
+        root.Children.Add(SliderRow(soundGlyph, Title("Som"), device, volume, volumePct));
+
+        bright = new Meter(v => { brightPct.Text = $"{(int)Math.Round(v * 100)}%"; SetBrightness(v); });
+        brightRow = SliderRow(Glyph("", 18), Title("Brilho"), Sub("Monitor"), bright, brightPct);
+        brightRow.Visibility = Visibility.Collapsed;
+        root.Children.Add(brightRow);
+        root.Children.Add(Line());
+
+        // Quick toggles, two columns
+        dark = new QuickToggle("", "Modo escuro", () => { darkOn = !darkOn; dark!.Set(darkOn); bool v = darkOn; _ = Task.Run(() => DarkMode.On = v); });
+        awake = new QuickToggle("", "Manter acordado", () => { awakeOn = !awakeOn; KeepAwake(awakeOn); awake!.Set(awakeOn); });
+        airplane = new QuickToggle("", "Modo avião", async () =>
         {
-            darkOn = !darkOn;
-            dark!.Set(darkOn, darkOn ? "Ligado" : "Desligado");
-            bool value = darkOn;
-            return Task.Run(() => DarkMode.On = value);
+            bool on = wifiRadio?.State == RadioState.On || btRadio?.State == RadioState.On;
+            foreach (var r in new[] { wifiRadio, btRadio }) if (r != null && (r.State == RadioState.On) == on) await Wireless.Toggle(r);
+            await RefreshRadios();
         });
-        var settings = new Tile("", "Ajustes", () => { Dismiss(); Open("ms-settings:"); return Task.CompletedTask; });
-        settings.Set(false, "Windows");
+        mute = new QuickToggle("", "Mudo", () => { Volume.Muted = !Volume.Muted; ShowVolume(); });
+        var toggles = new UniformGrid { Columns = 2, Margin = new Thickness(0, 2, 0, 2) };
+        foreach (var t in new[] { dark, awake, airplane, mute }) toggles.Children.Add(t.Row);
+        root.Children.Add(toggles);
 
-        root.Children.Add(Pair(wifi.Button, bluetooth.Button));
-        root.Children.Add(Pair(dark.Button, settings.Button));
-
-        mute = IconButton("", "Mudo", () => { Volume.Muted = !Volume.Muted; ShowMute(); });
-        volume.ValueChanged += (_, e) => { if (!loading) { Volume.Level = e.NewValue / 100; if (Volume.Muted) { Volume.Muted = false; ShowMute(); } } };
-        root.Children.Add(Card(SliderRow(mute, volume), "Som"));
-
-        bright.ValueChanged += (_, e) => { if (!loading) SetBrightness(e.NewValue / 100); };
-        brightCard = Card(SliderRow(Glyph(""), bright), "Brilho");
-        brightCard.Visibility = Visibility.Collapsed;
-        root.Children.Add(brightCard);
-
-        playPause = IconButton("", "Tocar/pausar", async () => { if (media != null) { await media.TryTogglePlayPauseAsync(); await Task.Delay(300); await RefreshMedia(); } });
-        var controls = Row(
-            IconButton("", "Anterior", async () => { if (media != null) { await media.TrySkipPreviousAsync(); await Task.Delay(400); await RefreshMedia(); } }),
-            playPause,
-            IconButton("", "Próxima", async () => { if (media != null) { await media.TrySkipNextAsync(); await Task.Delay(400); await RefreshMedia(); } }));
-        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { mediaTitle, mediaArtist } };
-        var mediaRow = new DockPanel();
+        // Now playing (only when something plays)
+        playPause = Flat("", "Tocar/pausar", async () => { if (media != null) { await media.TryTogglePlayPauseAsync(); await Task.Delay(300); await RefreshMedia(); } });
+        var controls = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        controls.Children.Add(Flat("", "Anterior", async () => { if (media != null) { await media.TrySkipPreviousAsync(); await Task.Delay(400); await RefreshMedia(); } }));
+        controls.Children.Add(playPause);
+        controls.Children.Add(Flat("", "Próxima", async () => { if (media != null) { await media.TrySkipNextAsync(); await Task.Delay(400); await RefreshMedia(); } }));
+        var mediaDock = new DockPanel();
         DockPanel.SetDock(controls, System.Windows.Controls.Dock.Right);
-        mediaRow.Children.Add(controls);
-        mediaRow.Children.Add(info);
-        mediaCard = Card(mediaRow, "Tocando agora");
-        mediaCard.Visibility = Visibility.Collapsed;
-        root.Children.Add(mediaCard);
+        mediaDock.Children.Add(controls);
+        mediaDock.Children.Add(new StackPanel { VerticalAlignment = VerticalAlignment.Center, Children = { mediaTitle, mediaArtist } });
+        mediaRow = new StackPanel { Children = { Line(), mediaDock } };
+        mediaRow.Visibility = Visibility.Collapsed;
+        root.Children.Add(mediaRow);
+        root.Children.Add(Line());
 
-        var power = Row(
-            IconButton("", "Bloquear", () => { Hide(); Power.Lock(); }),
-            IconButton("", "Suspender", () => { Hide(); Power.Sleep(); }),
-            IconButton("", "Reiniciar", () => { Hide(); Power.Restart(); }),
-            IconButton("", "Desligar", () => { Hide(); Power.Off(); }));
-        var footer = new DockPanel { Margin = new Thickness(4, 6, 4, 0) };
+        // System load
+        var stats = new UniformGrid { Columns = 3, Margin = new Thickness(30, 2, 30, 2) };
+        foreach (var s in new[] { cpu, mem, gpu }) stats.Children.Add(s.Panel);
+        root.Children.Add(stats);
+        root.Children.Add(Line());
+
+        // Footer: battery + power
+        var power = new StackPanel { Orientation = Orientation.Horizontal };
+        power.Children.Add(Flat("", "Bloquear", () => { Hide(); Power.Lock(); }));
+        power.Children.Add(Flat("", "Suspender", () => { Hide(); Power.Sleep(); }));
+        power.Children.Add(Flat("", "Reiniciar", () => { Hide(); Power.Restart(); }));
+        power.Children.Add(Flat("", "Desligar", () => { Hide(); Power.Off(); }));
+        var footer = new DockPanel();
         DockPanel.SetDock(power, System.Windows.Controls.Dock.Right);
         footer.Children.Add(power);
+        battery.VerticalAlignment = VerticalAlignment.Center;
         footer.Children.Add(battery);
         root.Children.Add(footer);
 
-        Content = ShellWindow.Surface(root, 8);
+        Content = ShellWindow.Surface(root, 18);
+
+        // Keyboard volume keys, CPU/memory: followed while the panel is open.
+        poll.Tick += (_, _) =>
+        {
+            if (tick % 4 == 0) Volume.Reload(); // default output may have changed
+            if (!volume.Dragging) ShowVolume();
+            if (tick % 4 == 0) _ = RefreshStats();
+            tick++;
+        };
+        IsVisibleChanged += (_, _) => { if (IsVisible) { tick = 0; poll.Start(); } else poll.Stop(); };
     }
 
     void Open()
     {
-        loading = true;
         Volume.Reload();
-        volume.Value = Volume.Level * 100;
-        ShowMute();
+        ShowVolume();
         darkOn = DarkMode.On;
-        dark.Set(darkOn, darkOn ? "Ligado" : "Desligado");
+        dark.Set(darkOn);
+        awake.Set(awakeOn);
         var p = Forms.SystemInformation.PowerStatus;
-        battery.Text = p.BatteryChargeStatus.HasFlag(Forms.BatteryChargeStatus.NoSystemBattery) ? "" : $"Bateria {(int)(p.BatteryLifePercent * 100)}%";
-        loading = false;
+        battery.Text = p.BatteryChargeStatus.HasFlag(Forms.BatteryChargeStatus.NoSystemBattery) ? "Na tomada" : $"Bateria {(int)(p.BatteryLifePercent * 100)}%";
+        ShowWiredNetwork();
 
         var (wa, s) = UnderMouse();
-        var (w, h) = Size(s);
-        ShowAt(wa.Right - w - (int)(8 * s), wa.Top + (int)(8 * s), w, h);
+        var c = (UIElement)Content;
+        c.Measure(new Size(W, double.PositiveInfinity));
+        int w = (int)(W * s);
+        ShowAt(wa.Right - w - (int)(8 * s), wa.Top + (int)(8 * s), w, (int)Math.Ceiling(c.DesiredSize.Height * s));
 
-        // Slow sources fill in after the panel is already on screen.
+        // Slow sources fill in after the panel is on screen.
         _ = RefreshRadios();
         _ = RefreshMedia();
         _ = RefreshBrightness();
+        _ = RefreshDevice();
+        _ = RefreshStats();
     }
 
-    (int W, int H) Size(double s)
+    void ShowVolume()
     {
-        var c = (UIElement)Content;
-        c.Measure(new Size(W, double.PositiveInfinity));
-        return ((int)(W * s), (int)Math.Ceiling(c.DesiredSize.Height * s));
+        bool muted = Volume.Muted;
+        double level = Volume.Level;
+        volume.Value = muted ? 0 : level;
+        volumePct.Text = muted ? "Mudo" : $"{(int)Math.Round(level * 100)}%";
+        soundGlyph.Text = TopBar.SoundGlyph(muted ? 0 : level);
+        mute.Set(muted);
+    }
+
+    void ShowWiredNetwork()
+    {
+        var up = NetworkInterface.GetAllNetworkInterfaces().FirstOrDefault(n => n.OperationalStatus == OperationalStatus.Up
+            && n.NetworkInterfaceType is not (NetworkInterfaceType.Loopback or NetworkInterfaceType.Tunnel)
+            && n.GetIPProperties().GatewayAddresses.Count > 0);
+        bool wifi = up?.NetworkInterfaceType == NetworkInterfaceType.Wireless80211;
+        netGlyph.Text = up == null ? "" : wifi ? "" : "";
+        netName.Text = wifi ? "Wi-Fi" : "Ethernet";
+        netSub.Text = up == null ? "Sem conexão" : wifi ? Wireless.NetworkName() ?? "Conectado" : "Conectado";
     }
 
     async Task RefreshRadios()
@@ -147,13 +204,23 @@ sealed class ControlCenter : GlassPopup
         wifiRadio ??= await Wireless.Find(RadioKind.WiFi);
         btRadio ??= await Wireless.Find(RadioKind.Bluetooth);
         bool wOn = wifiRadio?.State == RadioState.On, bOn = btRadio?.State == RadioState.On;
-        if (wifiRadio == null)
+        ShowWiredNetwork();
+        // Desktop on cable: the switch shows the wired link and can't be flipped.
+        wifiSwitch.Set(wifiRadio == null ? netSub.Text != "Sem conexão" : wOn, enabled: wifiRadio != null);
+        btSwitch.Set(bOn, enabled: btRadio != null);
+        btSub.Text = btRadio == null ? "Indisponível" : bOn ? "Ligado" : "Desligado";
+        bool anyRadio = wifiRadio != null || btRadio != null;
+        airplane.Set(anyRadio && !wOn && !bOn, enabled: anyRadio);
+    }
+
+    async Task RefreshDevice()
+    {
+        try
         {
-            var net = Wireless.NetworkName();
-            wifi.Set(net != null, net ?? "Sem conexão", title: "Rede", glyph: "");
+            var id = Windows.Media.Devices.MediaDevice.GetDefaultAudioRenderId(Windows.Media.Devices.AudioDeviceRole.Default);
+            device.Text = (await Windows.Devices.Enumeration.DeviceInformation.CreateFromIdAsync(id)).Name;
         }
-        else wifi.Set(wOn, wOn ? Wireless.NetworkName() ?? "Ligado" : "Desligado");
-        bluetooth.Set(bOn, btRadio == null ? "Sem adaptador" : bOn ? "Ligado" : "Desligado");
+        catch { device.Text = "Saída de áudio"; }
     }
 
     async Task RefreshMedia()
@@ -162,24 +229,30 @@ sealed class ControlCenter : GlassPopup
         GlobalSystemMediaTransportControlsSessionMediaProperties? props = null;
         try { if (media != null) props = await media.TryGetMediaPropertiesAsync(); } catch { }
         bool has = props != null && !string.IsNullOrWhiteSpace(props.Title);
-        mediaCard.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
-        if (has)
-        {
-            mediaTitle.Text = props!.Title;
-            mediaArtist.Text = props.Artist;
-            bool playing = media!.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
-            playPause.Content = playing ? "" : "";
-        }
+        mediaRow.Visibility = has ? Visibility.Visible : Visibility.Collapsed;
+        if (!has) return;
+        mediaTitle.Text = props!.Title;
+        mediaArtist.Text = props.Artist;
+        bool playing = media!.GetPlaybackInfo()?.PlaybackStatus == GlobalSystemMediaTransportControlsSessionPlaybackStatus.Playing;
+        playPause.Content = playing ? "" : "";
     }
 
     async Task RefreshBrightness()
     {
         var level = await Task.Run(Brightness.Load);
-        brightCard.Visibility = level is null ? Visibility.Collapsed : Visibility.Visible;
-        if (level is double v) { loading = true; bright.Value = v * 100; loading = false; }
+        brightRow.Visibility = level is null ? Visibility.Collapsed : Visibility.Visible;
+        if (level is double v) { bright.Value = v; brightPct.Text = $"{(int)Math.Round(v * 100)}%"; }
     }
 
-    /// DDC/CI is slow: one background worker applies only the latest slider value.
+    async Task RefreshStats()
+    {
+        var (c, used, total, g) = await Task.Run(() => (SystemStats.Cpu(), SystemStats.MemoryUsedGb(out var t), SystemStats.TotalGb, SystemStats.Gpu()));
+        cpu.Set($"{c:0}%", c / 100);
+        mem.Set($"{used:0.0} GB", total > 0 ? used / total : 0);
+        gpu.Set(g is double gv ? $"{gv:0}%" : "—", (g ?? 0) / 100);
+    }
+
+    /// DDC/CI is slow: one background worker applies only the latest value.
     void SetBrightness(double v)
     {
         Volatile.Write(ref brightTarget, v);
@@ -198,109 +271,230 @@ sealed class ControlCenter : GlassPopup
         });
     }
 
-    void ShowMute() => mute.Content = Volume.Muted ? "" : "";
+    [DllImport("kernel32.dll")] static extern uint SetThreadExecutionState(uint flags);
+    /// Keeps the PC and screen awake while on (ES_CONTINUOUS | ES_SYSTEM_REQUIRED | ES_DISPLAY_REQUIRED), on the UI thread.
+    static void KeepAwake(bool on) => SetThreadExecutionState(on ? 0x80000003 : 0x80000000);
 
-    void SyncVolume()
+    void Launch(string target)
     {
-        if (volume.IsMouseCaptureWithin) return; // the user is dragging it
-        if (syncTick++ % 4 == 0) Volume.Reload(); // a different default output (headset, USB) would otherwise freeze the slider
-        var level = Volume.Level * 100;
-        if (Math.Abs(level - volume.Value) > 0.5) { loading = true; volume.Value = level; loading = false; }
-        ShowMute();
-    }
-
-    static void Open(string target)
-    {
+        Dismiss();
         try { Process.Start(new ProcessStartInfo(target) { UseShellExecute = true }); } catch { }
     }
 
-    // ---- small building blocks ----
+    // ---------- building blocks ----------
 
     static Brush Frozen(byte alpha) { var b = new SolidColorBrush(Color.FromArgb(alpha, 255, 255, 255)); b.Freeze(); return b; }
+    static TextBlock Glyph(string g, double size) => new() { Text = g, FontFamily = IconFont, FontSize = size, Width = 26, VerticalAlignment = VerticalAlignment.Center, TextAlignment = TextAlignment.Center };
+    static TextBlock Title(string t) => new() { Text = t, FontWeight = FontWeights.SemiBold, FontSize = 13.5, TextTrimming = TextTrimming.CharacterEllipsis };
+    static TextBlock Sub(string t) => new() { Text = t, FontSize = 11.5, Opacity = 0.6, TextTrimming = TextTrimming.CharacterEllipsis };
+    static TextBlock Pct() => new() { FontSize = 12.5, Opacity = 0.85, Width = 40, TextAlignment = TextAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
+    static Border Line() => new() { Height = 1, Background = Divider, Margin = new Thickness(0, 12, 0, 12) };
 
-    static Border Card(UIElement child, string? title = null)
-    {
-        var body = new StackPanel();
-        if (title != null) body.Children.Add(new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontSize = 12, Opacity = 0.75, Margin = new Thickness(2, 0, 0, 6) });
-        body.Children.Add(child);
-        return new Border { Child = body, Background = CardFill, BorderBrush = CardRim, BorderThickness = new Thickness(1), CornerRadius = new CornerRadius(12), Padding = new Thickness(12, 10, 12, 10), Margin = new Thickness(4) };
-    }
-
-    static Grid Pair(UIElement a, UIElement b)
-    {
-        var g = new Grid { ColumnDefinitions = { new ColumnDefinition(), new ColumnDefinition() } };
-        Grid.SetColumn(b, 1);
-        g.Children.Add(a);
-        g.Children.Add(b);
-        return g;
-    }
-
-    static DockPanel SliderRow(UIElement icon, Slider slider)
-    {
-        var row = new DockPanel();
-        DockPanel.SetDock(icon, System.Windows.Controls.Dock.Left);
-        row.Children.Add(icon);
-        slider.Margin = new Thickness(8, 0, 4, 0);
-        row.Children.Add(slider);
-        return row;
-    }
-
-    static StackPanel Row(params UIElement[] items)
-    {
-        var p = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        foreach (var i in items) p.Children.Add(i);
-        return p;
-    }
-
-    static TextBlock Glyph(string g) => new() { Text = g, FontFamily = IconFont, FontSize = 16, Width = 32, TextAlignment = TextAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-
-    static Button IconButton(string glyph, string tip, Action click) => IconButton(glyph, tip, () => { click(); return Task.CompletedTask; });
-    static Button IconButton(string glyph, string tip, Func<Task> click)
+    static Button Flat(string glyph, string tip, Action click) => Flat(glyph, tip, () => { click(); return Task.CompletedTask; });
+    static Button Flat(string glyph, string tip, Func<Task> click)
     {
         var b = new Button { Content = glyph, ToolTip = tip, Style = (Style)Application.Current.Resources["Glass"], FontSize = 15 };
         b.Click += async (_, _) => await click();
         return b;
     }
 
-    /// Big round-icon toggle like the macOS/iOS control center.
-    sealed class Tile
+    /// Icon, title over subtitle, switch at the right. Clicking the text opens its settings page.
+    static FrameworkElement Half(TextBlock glyph, TextBlock title, TextBlock sub, Switch sw, Action open)
     {
-        public readonly Button Button;
-        readonly Border circle;
-        readonly TextBlock icon, name;
-        readonly TextBlock sub = new() { FontSize = 11.5, Opacity = 0.7, TextTrimming = TextTrimming.CharacterEllipsis };
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 8, 0), Children = { title, sub }, Cursor = Cursors.Hand, Background = Brushes.Transparent };
+        text.MouseLeftButtonUp += (_, _) => open();
+        var d = new DockPanel();
+        DockPanel.SetDock(glyph, System.Windows.Controls.Dock.Left);
+        DockPanel.SetDock(sw.View, System.Windows.Controls.Dock.Right);
+        d.Children.Add(glyph);
+        d.Children.Add(sw.View);
+        d.Children.Add(text);
+        return d;
+    }
 
-        public Tile(string glyph, string title, Func<Task> click)
+    static FrameworkElement SliderRow(TextBlock glyph, TextBlock title, TextBlock sub, Meter meter, TextBlock pct)
+    {
+        var label = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Width = 112, Margin = new Thickness(8, 0, 10, 0), Children = { title, sub } };
+        var d = new DockPanel { Margin = new Thickness(0, 4, 0, 4) };
+        DockPanel.SetDock(glyph, System.Windows.Controls.Dock.Left);
+        DockPanel.SetDock(label, System.Windows.Controls.Dock.Left);
+        DockPanel.SetDock(pct, System.Windows.Controls.Dock.Right);
+        d.Children.Add(glyph);
+        d.Children.Add(label);
+        d.Children.Add(pct);
+        d.Children.Add(meter.View);
+        return d;
+    }
+
+    /// iOS-style switch: pill track, sliding knob, accent when on.
+    sealed class Switch
+    {
+        public readonly Border View;
+        readonly TranslateTransform knob = new();
+        readonly SolidColorBrush track = new(Color.FromArgb(0x38, 255, 255, 255));
+        bool on;
+
+        public Switch(Func<bool, Task> changed)
         {
-            icon = new TextBlock { Text = glyph, FontFamily = IconFont, FontSize = 15, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
-            circle = new Border { Width = 36, Height = 36, CornerRadius = new CornerRadius(18), Background = fill, Child = icon };
-            name = new TextBlock { Text = title, FontWeight = FontWeights.SemiBold, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"), FontSize = 13 };
-            var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
-            text.Children.Add(name);
-            text.Children.Add(sub);
-            var row = new DockPanel { Width = 128 };
-            DockPanel.SetDock(circle, System.Windows.Controls.Dock.Left);
-            row.Children.Add(circle);
-            row.Children.Add(text);
-            Button = new Button
+            var dot = new Ellipse { Width = 16, Height = 16, Fill = Brushes.White, HorizontalAlignment = HorizontalAlignment.Left, Margin = new Thickness(2, 0, 0, 0), RenderTransform = knob };
+            View = new Border { Width = 38, Height = 20, CornerRadius = new CornerRadius(10), Background = track, Child = dot, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+            View.MouseLeftButtonUp += async (_, _) => { if (View.IsEnabled) { Set(!on); await changed(on); } };
+        }
+
+        public void Set(bool value, bool enabled = true)
+        {
+            on = value;
+            View.IsEnabled = enabled;
+            View.Opacity = enabled ? 1 : 0.4;
+            var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
+            knob.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(on ? 18 : 0, TimeSpan.FromMilliseconds(200)) { EasingFunction = ease });
+            var target = on ? ((SolidColorBrush)App.Config.AccentBrush).Color : Color.FromArgb(0x38, 255, 255, 255);
+            track.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(target, TimeSpan.FromMilliseconds(200)));
+        }
+    }
+
+    /// Quick toggle row: icon + label + "Ligado/Desligado"; icon takes the accent when on.
+    sealed class QuickToggle
+    {
+        public readonly Border Row;
+        readonly TextBlock icon, state;
+
+        public QuickToggle(string glyph, string label, Action click) : this(glyph, label, () => { click(); return Task.CompletedTask; }) { }
+        public QuickToggle(string glyph, string label, Func<Task> click)
+        {
+            icon = Glyph(glyph, 17);
+            state = new TextBlock { FontSize = 11.5, Opacity = 0.55, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 4, 0) };
+            var d = new DockPanel();
+            DockPanel.SetDock(icon, System.Windows.Controls.Dock.Left);
+            DockPanel.SetDock(state, System.Windows.Controls.Dock.Right);
+            d.Children.Add(icon);
+            d.Children.Add(state);
+            d.Children.Add(new TextBlock { Text = label, FontWeight = FontWeights.SemiBold, FontSize = 13, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+            Row = new Border { Child = d, Padding = new Thickness(4, 7, 4, 7), Margin = new Thickness(0, 0, 8, 0), CornerRadius = new CornerRadius(10), Background = Brushes.Transparent, Cursor = Cursors.Hand };
+            Row.MouseEnter += (_, _) => Row.Background = Frozen(0x14);
+            Row.MouseLeave += (_, _) => Row.Background = Brushes.Transparent;
+            Row.MouseLeftButtonUp += async (_, _) => { if (Row.IsEnabled) await click(); };
+        }
+
+        public void Set(bool on, bool enabled = true)
+        {
+            state.Text = on ? "Ligado" : "Desligado";
+            icon.Foreground = on ? App.Config.AccentBrush : Brushes.White;
+            Row.IsEnabled = enabled;
+            Row.Opacity = enabled ? 1 : 0.4;
+        }
+    }
+
+    /// Segmented level meter (thin vertical ticks). Click or drag anywhere on it.
+    sealed class Meter
+    {
+        const int Ticks = 26;
+        public readonly Grid View = new() { Height = 22, Background = Brushes.Transparent, Cursor = Cursors.Hand, VerticalAlignment = VerticalAlignment.Center };
+        readonly Rectangle[] bars = new Rectangle[Ticks];
+        double value;
+        public bool Dragging { get; private set; }
+
+        public Meter(Action<double> changed)
+        {
+            var row = new UniformGrid { Rows = 1, Columns = Ticks, IsHitTestVisible = false };
+            for (int i = 0; i < Ticks; i++) row.Children.Add(bars[i] = new Rectangle { Width = 3, Height = 18, RadiusX = 1.5, RadiusY = 1.5, Fill = Brushes.White });
+            View.Children.Add(row);
+            void Pick(MouseEventArgs e)
             {
-                Content = row, Style = (Style)Application.Current.Resources["Glass"], Padding = new Thickness(10),
-                Margin = new Thickness(4), Background = CardFill, FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI"),
-            };
-            Button.Click += async (_, _) => await click();
+                var v = Math.Clamp(e.GetPosition(View).X / Math.Max(1, View.ActualWidth), 0, 1);
+                Value = v;
+                changed(v);
+            }
+            View.MouseLeftButtonDown += (_, e) => { Dragging = true; View.CaptureMouse(); Pick(e); };
+            View.MouseMove += (_, e) => { if (Dragging) Pick(e); };
+            View.MouseLeftButtonUp += (_, _) => { Dragging = false; View.ReleaseMouseCapture(); };
         }
 
-        readonly SolidColorBrush fill = new(OffColor);
-
-        /// On: the circle eases into the accent color and glows; off: back to frosted white.
-        public void Set(bool on, string subtitle, string? title = null, string? glyph = null)
+        public double Value
         {
-            var accent = (App.Config.AccentBrush as SolidColorBrush)?.Color ?? Colors.MediumPurple;
-            fill.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? accent : OffColor, TimeSpan.FromMilliseconds(260)));
-            circle.Effect = on ? new System.Windows.Media.Effects.DropShadowEffect { Color = accent, BlurRadius = 16, ShadowDepth = 0, Opacity = 0.75 } : null;
-            sub.Text = subtitle;
-            if (title != null) name.Text = title;
-            if (glyph != null) icon.Text = glyph;
+            get => value;
+            set
+            {
+                this.value = value;
+                int lit = (int)Math.Round(value * Ticks);
+                for (int i = 0; i < Ticks; i++) bars[i].Opacity = i < lit ? 0.95 : 0.22;
+            }
         }
+    }
+
+    /// Value over a dot meter over a caption (CPU, memory, GPU).
+    sealed class Stat
+    {
+        public readonly StackPanel Panel = new() { HorizontalAlignment = HorizontalAlignment.Center };
+        readonly TextBlock value = new() { FontWeight = FontWeights.SemiBold, FontSize = 13.5, HorizontalAlignment = HorizontalAlignment.Center, Text = "—" };
+        readonly Ellipse[] dots = new Ellipse[6];
+
+        public Stat(string caption)
+        {
+            var grid = new UniformGrid { Rows = 2, Columns = 3, Width = 24, Height = 14, Margin = new Thickness(0, 5, 0, 5), HorizontalAlignment = HorizontalAlignment.Center };
+            for (int i = 0; i < 6; i++) grid.Children.Add(dots[i] = new Ellipse { Width = 4, Height = 4, Fill = Brushes.White, Opacity = 0.22 });
+            Panel.Children.Add(value);
+            Panel.Children.Add(grid);
+            Panel.Children.Add(new TextBlock { Text = caption, FontSize = 11.5, Opacity = 0.6, HorizontalAlignment = HorizontalAlignment.Center });
+        }
+
+        public void Set(string text, double fraction)
+        {
+            value.Text = text;
+            int lit = (int)Math.Ceiling(Math.Clamp(fraction, 0, 1) * 6);
+            for (int i = 0; i < 6; i++) dots[i].Opacity = i < lit ? 0.95 : 0.22;
+        }
+    }
+}
+
+/// CPU (GetSystemTimes deltas), memory (GlobalMemoryStatusEx) and GPU 3D engine load (performance counters).
+static class SystemStats
+{
+    [DllImport("kernel32.dll")] static extern bool GetSystemTimes(out long idle, out long kernel, out long user);
+    [StructLayout(LayoutKind.Sequential)]
+    struct MEMORYSTATUSEX { public uint Length, Load; public ulong Total, Avail, TotalPage, AvailPage, TotalVirtual, AvailVirtual, AvailExtended; }
+    [DllImport("kernel32.dll")] static extern bool GlobalMemoryStatusEx(ref MEMORYSTATUSEX m);
+
+    static long lastIdle, lastTotal;
+    public static double TotalGb { get; private set; }
+
+    public static double Cpu()
+    {
+        if (!GetSystemTimes(out var idle, out var kernel, out var user)) return 0;
+        long total = kernel + user; // kernel time includes idle
+        long dTotal = total - lastTotal, dIdle = idle - lastIdle;
+        lastTotal = total; lastIdle = idle;
+        return dTotal <= 0 ? 0 : Math.Clamp(100.0 * (dTotal - dIdle) / dTotal, 0, 100);
+    }
+
+    public static double MemoryUsedGb(out double total)
+    {
+        var m = new MEMORYSTATUSEX { Length = (uint)Marshal.SizeOf<MEMORYSTATUSEX>() };
+        GlobalMemoryStatusEx(ref m);
+        total = TotalGb = m.Total / 1073741824.0;
+        return (m.Total - m.Avail) / 1073741824.0;
+    }
+
+    static PerformanceCounter[]? gpu;
+    static DateTime gpuBuilt;
+
+    // ponytail: counters for "engtype_3D" instances rebuilt every 10 s (apps come and go); ETW would be exact but heavy.
+    public static double? Gpu()
+    {
+        try
+        {
+            if (gpu == null || DateTime.Now - gpuBuilt > TimeSpan.FromSeconds(10))
+            {
+                gpu = new PerformanceCounterCategory("GPU Engine").GetInstanceNames()
+                    .Where(n => n.EndsWith("engtype_3D", StringComparison.OrdinalIgnoreCase))
+                    .Select(n => new PerformanceCounter("GPU Engine", "Utilization Percentage", n, true)).ToArray();
+                gpuBuilt = DateTime.Now;
+                foreach (var c in gpu) c.NextValue(); // first sample is always 0
+            }
+            double sum = 0;
+            foreach (var c in gpu) { try { sum += c.NextValue(); } catch { } }
+            return Math.Clamp(sum, 0, 100);
+        }
+        catch { return null; }
     }
 }

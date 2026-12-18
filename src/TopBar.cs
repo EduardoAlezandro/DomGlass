@@ -14,10 +14,10 @@ namespace DomGlass;
 sealed class TopBar : ShellWindow
 {
     static readonly CultureInfo Br = new("pt-BR");
-    static readonly FontFamily UiFont = new("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
+    static readonly FontFamily UiFont = new("Segoe UI Variable Text, Segoe UI");
 
     readonly TextBlock title = new() { FontWeight = FontWeights.SemiBold, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(6, 0, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis, MaxWidth = 520 };
-    readonly TextBlock clock = new() { FontFamily = UiFont, FontSize = 13, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
+    readonly TextBlock clock = new() { FontFamily = UiFont, FontSize = 13, FontWeight = FontWeights.Normal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
     readonly TextBlock battery = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 6, 0) };
     readonly System.Windows.Shapes.Ellipse badge = new() { Width = 7, Height = 7, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, -1, -3, 0), IsHitTestVisible = false, Visibility = Visibility.Collapsed };
     readonly Button net, sound, play, prev, next;
@@ -63,7 +63,7 @@ sealed class TopBar : ShellWindow
         var notif = new Button
         {
             Style = (Style)Application.Current.Resources["Glass"], ToolTip = "Notificações",
-            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { clock, bell } },
+            Content = new StackPanel { Orientation = Orientation.Horizontal, Children = { bell, clock } },
         };
         notif.Click += (_, _) => NotificationCenter.Toggle();
         NotificationCenter.OpenChanged += open => clock.BeginAnimation(OpacityProperty, new DoubleAnimation(open ? 0 : 1, TimeSpan.FromMilliseconds(200)));

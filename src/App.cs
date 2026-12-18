@@ -32,7 +32,7 @@ sealed class App : Application
     {
         ShutdownMode = ShutdownMode.OnExplicitShutdown;
         // WPF caps animations at 60 fps unless told otherwise; let them run at the monitor's refresh (120/144 Hz).
-        System.Windows.Media.Animation.Timeline.DesiredFrameRateProperty.OverrideMetadata(typeof(System.Windows.Media.Animation.Timeline), new FrameworkPropertyMetadata { DefaultValue = 240 });
+        System.Windows.Media.Animation.Timeline.DesiredFrameRateProperty.OverrideMetadata(typeof(System.Windows.Media.Animation.Timeline), new FrameworkPropertyMetadata { DefaultValue = Display.MaxRefreshRate() });
         Resources.MergedDictionaries.Add((ResourceDictionary)XamlReader.Parse(Theme));
         // Never leave the user without a taskbar, even on a crash.
         AppDomain.CurrentDomain.UnhandledException += (_, _) => Taskbar.Restore();
@@ -154,7 +154,7 @@ sealed class App : Application
             </Setter>
           </Style>
           <!-- Menus and tooltips: smoky translucent panels with the same bright rim as the glass. -->
-          <Style TargetType="ContextMenu"><Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/><Setter Property="FontWeight" Value="Light"/><Setter Property="FontSize" Value="13"/>
+          <Style TargetType="ContextMenu"><Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI"/><Setter Property="FontSize" Value="13"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="HasDropShadow" Value="False"/>
             <Setter Property="Template">
@@ -182,7 +182,7 @@ sealed class App : Application
               </Setter.Value>
             </Setter>
           </Style>
-          <Style TargetType="ToolTip"><Setter Property="FontFamily" Value="Segoe UI Variable Display, Segoe UI"/><Setter Property="FontWeight" Value="Light"/>
+          <Style TargetType="ToolTip"><Setter Property="FontFamily" Value="Segoe UI Variable Text, Segoe UI"/>
             <Setter Property="Foreground" Value="White"/>
             <Setter Property="HasDropShadow" Value="False"/>
             <Setter Property="Template">
@@ -374,5 +374,34 @@ static class Taskbar
         Native.SHAppBarMessage(Native.ABM_SETSTATE, ref abd);
         original = null;
         foreach (var h in All()) Native.ShowWindow(h, Native.SW_SHOW);
+    }
+}
+
+/// Highest refresh rate among the connected monitors (60 if unknown).
+static class Display
+{
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential, CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    struct DEVMODE
+    {
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 32)] public string Name;
+        public short SpecVersion, DriverVersion, Size, DriverExtra;
+        public int Fields, PositionX, PositionY, Orientation, FixedOutput;
+        public short Color, Duplex, YResolution, TTOption, Collate;
+        [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr, SizeConst = 32)] public string FormName;
+        public short LogPixels;
+        public int BitsPerPel, PelsWidth, PelsHeight, DisplayFlags, DisplayFrequency;
+    }
+    [System.Runtime.InteropServices.DllImport("user32.dll", CharSet = System.Runtime.InteropServices.CharSet.Unicode)]
+    static extern bool EnumDisplaySettings(string device, int mode, ref DEVMODE dm);
+
+    public static int MaxRefreshRate()
+    {
+        int best = 60;
+        foreach (var s in Forms.Screen.AllScreens)
+        {
+            var dm = new DEVMODE { Size = (short)System.Runtime.InteropServices.Marshal.SizeOf<DEVMODE>() };
+            if (EnumDisplaySettings(s.DeviceName, -1, ref dm) && dm.DisplayFrequency > best) best = dm.DisplayFrequency; // ENUM_CURRENT_SETTINGS
+        }
+        return best;
     }
 }

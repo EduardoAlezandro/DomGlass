@@ -235,14 +235,36 @@ sealed class Launcher : GlassPopup
     }
 
     /// Enter opens; Ctrl+Enter shows the file in its folder.
+    [System.Runtime.InteropServices.DllImport("shell32.dll")]
+    static extern int SHGetKnownFolderPath([System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.LPStruct)] Guid id, uint flags, IntPtr token, out IntPtr path);
+
+    /// A file/folder as is; a desktop app (shell:AppsFolder\{KnownFolder}\...pp.exe) resolved to its exe. Store apps: null.
+    static string? ExePath(string target)
+    {
+        if (File.Exists(target) || Directory.Exists(target)) return target;
+        const string apps = @"shell:AppsFolder\";
+        if (!target.StartsWith(apps, StringComparison.OrdinalIgnoreCase)) return null;
+        var id = target[apps.Length..];
+        if (File.Exists(id)) return id;
+        int close = id.IndexOf('}');
+        if (id.StartsWith('{') && close > 0 && Guid.TryParse(id[1..close], out var folder) && SHGetKnownFolderPath(folder, 0, IntPtr.Zero, out var p) == 0)
+        {
+            var root = System.Runtime.InteropServices.Marshal.PtrToStringUni(p);
+            System.Runtime.InteropServices.Marshal.FreeCoTaskMem(p);
+            var full = Path.Combine(root!, id[(close + 1)..].TrimStart('\\'));
+            if (File.Exists(full)) return full;
+        }
+        return null;
+    }
+
     void OpenResult(Result r, bool showInFolder)
     {
         Hide();
         try
         {
             if (r.IsCalc) Clipboard.SetText(r.Target);
-            else if (showInFolder && (File.Exists(r.Target) || Directory.Exists(r.Target)))
-                Process.Start("explorer.exe", $"/select,\"{r.Target}\"");
+            else if (showInFolder && ExePath(r.Target) is string path)
+                Process.Start("explorer.exe", $"/select,\"{path}\"");
             else
                 Process.Start(new ProcessStartInfo(r.Target) { UseShellExecute = true });
         }

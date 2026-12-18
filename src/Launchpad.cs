@@ -17,7 +17,7 @@ sealed class Launchpad : GlassPopup
         if (instance.IsVisible) instance.Dismiss(); else instance.Open();
     }
 
-    const double Cell = 132, DockZone = 84;
+    const double Cell = 132, DockZone = 84, SheetWidth = 1500;
     static readonly FontFamily IconFont = new("Segoe Fluent Icons, Segoe MDL2 Assets");
     static readonly Brush Hover = Frozen(0x1A);
 
@@ -74,13 +74,16 @@ sealed class Launchpad : GlassPopup
     {
         AppIndex.Refresh();
         var (wa, s) = UnderMouse();
-        int h = wa.Height - (int)(DockZone * s); // leave the dock visible underneath
-        int cols = Math.Max(3, Math.Min(8, (int)((wa.Width / s - 80) / Cell)));
+        // Wide screens (ultrawide) get a centered sheet instead of a 3440 px wall of glass.
+        int w = Math.Min(wa.Width, (int)(SheetWidth * s));
+        int top = w < wa.Width ? (int)(16 * s) : 0;
+        int h = wa.Height - (int)(DockZone * s) - top; // leave the dock visible underneath
+        int cols = Math.Max(3, Math.Min(8, (int)((w / s - 80) / Cell)));
         grid.Width = cols * Cell;
         box.Clear();
         Fill("");
         scroll.ScrollToTop();
-        ShowAt(wa.X, wa.Y, wa.Width, h);
+        ShowAt(wa.X + (wa.Width - w) / 2, wa.Y + top, w, h);
         Keyboard.Focus(box);
     }
 

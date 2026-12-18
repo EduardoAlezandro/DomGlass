@@ -55,8 +55,7 @@ abstract class ShellWindow : Window
         ShowActivated = false;
         Background = Brushes.Transparent;
         Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
-        FontWeight = FontWeights.Light;
+        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
         WindowChrome.SetWindowChrome(this, new WindowChrome
         {
@@ -181,8 +180,7 @@ abstract class GlassPopup : Window
         Topmost = true;
         Background = Brushes.Transparent;
         Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Display, Segoe UI Variable Text, Segoe UI");
-        FontWeight = FontWeights.Light;
+        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
         FontSize = 13;
         WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
         Deactivated += (_, _) => { if (!StayOnDeactivate) Dismiss(); };
@@ -223,14 +221,16 @@ abstract class GlassPopup : Window
     {
         if (Content is not FrameworkElement c) return;
         dismissing = false;
-        var ease = new System.Windows.Media.Animation.CubicEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
-        var d = TimeSpan.FromMilliseconds(200);
-        var scale = new ScaleTransform(0.96, 0.96);
+        var ease = new System.Windows.Media.Animation.QuinticEase { EasingMode = System.Windows.Media.Animation.EasingMode.EaseOut };
+        var d = TimeSpan.FromMilliseconds(320);
+        var scale = new ScaleTransform(0.95, 0.95);
+        var slide = new TranslateTransform(0, -10);
         c.RenderTransformOrigin = new Point(0.5, 0);
-        c.RenderTransform = scale;
-        c.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, d) { EasingFunction = ease });
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new System.Windows.Media.Animation.DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new System.Windows.Media.Animation.DoubleAnimation(0.96, 1, d) { EasingFunction = ease });
+        c.RenderTransform = new TransformGroup { Children = { scale, slide } };
+        c.BeginAnimation(OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(200)));
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new System.Windows.Media.Animation.DoubleAnimation(0.95, 1, d) { EasingFunction = ease });
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new System.Windows.Media.Animation.DoubleAnimation(0.95, 1, d) { EasingFunction = ease });
+        slide.BeginAnimation(TranslateTransform.YProperty, new System.Windows.Media.Animation.DoubleAnimation(-10, 0, d) { EasingFunction = ease });
     }
 
     /// Fade out, then hide. Use Hide() directly when something is about to take the screen (launching an app).
