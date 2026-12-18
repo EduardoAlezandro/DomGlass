@@ -103,3 +103,43 @@ O Eduardo foi dormir (24 h acordado) e deu liberdade total. Pedidos, em ordem de
   `DOMGLASS_CONFIG_DIR=%TEMP%\dg-smoke-cfg`; fundo de teste `%TEMP%\fundo.ps1` (print do WacOS). Precisa fechar a instância
   do principal antes (mutex), e reabrir depois. Nunca mouse/teclado simulado.
 - Regras: respostas em português; commits com `Co-Authored-By`; agentes Sonnet em worktree isolado (o usuário pediu Sonnet).
+
+## Passagem (2026-12-18, tarde) — o que a noite entregou
+Branch `rust-barra`, tudo com push. 146 testes. Pedidos 1 a 5 da lista acima foram feitos; o que não deu para testar
+sem mouse está marcado.
+
+**Animação (anim.rs, pop.rs)**
+- `anim.rs`: mola (Euler semi-implícito em passos de 1/480 s, independente da taxa do monitor), `Clock`, relógio de
+  quadros no vsync (thread com `DwmFlush` posta `WM_FRAME` = WM_APP+0x2F0). `frames_on_for(hwnd, id)` / `frames_off_for`
+  por dono. Ids em uso: 0 dock/gênio, 1 pop, 2 pílula da busca, 3 destaque do menu, 4 rolagem (busca/Launchpad),
+  5 transições dos painéis.
+- `pop.rs`: abrir/fechar de toda janela de vidro (forma do vidro + escala/opacidade do visual DComp numa mola).
+  Estilos: PANEL_RIGHT, PANEL_CENTER_TOP, SEARCH, LAUNCHPAD, DIALOG, PREVIEW, TIP.
+- Dock: sobe/desce em mola, ícone cresce e levanta sob o ponteiro (falloff), aperto, pulo ao abrir app (parábolas),
+  rótulo com o nome (tip.rs). Gênio (genie.rs): minimizar pelo dock afunila a janela até o ícone e o restaurar volta.
+  `--open genie` faz a demonstração no 1º app do monitor do dock.
+- Painéis: `draw::Tweens` (hover que acende/apaga, interruptor que desliza, disco dos atalhos); rolagem no vsync;
+  bordas da rolagem esmaecem (`ui::Canvas::fade_clip`).
+
+**Telas novas ou refeitas**
+- Busca estilo Spotlight: filtros Tudo/Apps/Arquivos/Pastas/Documentos/Imagens/Configurações (Tab, Ctrl+1..7,
+  clique), 34 páginas das Configurações do Windows, prévia grande de imagem.
+- Explorer "Arquivos" (explorer.rs, agente Opus): lateral, trilha, lista/ícones com miniatura, Quick Look no espaço,
+  renomear/lixeira/copiar/colar/nova pasta, menu de vidro. `--open explorer`; dock ≡ "Arquivos"; "Abrir local" da busca.
+  Debug: `DOMGLASS_EXPLORER_DEMO=<pasta>|grid|ql|slide|menu`.
+- Menus de vidro (menu.rs) no lugar de todos os Win32 (barra, dock, energia, explorer); `Rótulo\tAtalho`. `--open menu`.
+- Painel de controle: atalhos estilo macOS (ícone num disco), CPU/memória em 250 ms; notificação sem logo ganha sino.
+
+**Correções**
+- Reflexo do dock vazava um pincel por quadro (ManuallyDrop do `opacityBrush`).
+- Comando de IPC com o menu de vidro aberto: o menu fecha e o comando segue (antes a instância travava).
+
+**Não testado ao vivo (precisa de mouse)**: hover/aperto/pulo do dock, rótulo do dock, clique nos filtros, hover dos
+painéis e do explorer, arrastar/redimensionar o explorer, renomear/lixeira/copiar de verdade.
+
+**Testes de instância**: `DOMGLASS_INSTANCE=<nome>` separa mutex/eventos (nunca `--exit` sem ele: fecharia a do
+Eduardo). Prints: `%TEMP%\burst.py prefixo n intervalo_ms l t r b` (BitBlt).
+
+**Pendências / ideias**: gênio também quando minimiza pela barra de título (precisa de hook e de desligar a animação do
+DWM só para a janela); RAM ~150 MB privados na partida (driver D3D + ícones; não vaza ao abrir/fechar, medido);
+host da bandeja ainda não repassa ícones; pasta do explorer não se atualiza sozinha (recarrega ao focar).
