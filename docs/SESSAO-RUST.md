@@ -52,6 +52,16 @@ Barra + dock (1 rodada, release, só secundário): na tela em 537 ms após o `ma
 por COM pesam; não medido em separado), 110 MB de RAM privada estável. `--dock-shown` deixa o dock fixo para prints.
 Print: `%TEMP%\rf-shots\lado-a-lado-dock.png`.
 
+## Paridade com o C# (2026-12-18, 2 agentes Sonnet + merge)
+Portado: barra completa (menu ≡, título, bandeja com `--tray-host`, mídia, bateria, som/rede, sino), Central de controle,
+Notificações, dock completo (menu, reordenar, miniaturas, ordem salva), busca + índice de arquivos, Launchpad, tecla Win,
+configurações no mesmo `settings.json` do C#, instância única, `--exit`, `--open`, `--startup`, `--selftest`,
+esconder a barra do Windows (`--restore-taskbar` devolve). 95 testes; `--selftest` 0.
+Faltando (todos com `// ponytail:` no código): menus nativos em vez de vidro, tooltips, animações de painel,
+fallback do Windows Search antes do 1º índice, host da bandeja não repassa ícones ao explorer.
+RAM: 161 MB (secundário, sem índice) a 177 MB (normal, dois monitores, 6 s); o C# medido hoje: 126 MB privados. Investigar.
+Backup do settings.json antes do primeiro uso real: `%APPDATA%\DomGlass\settings.backup-antes-rust-2026-12-18.json`.
+
 ## Próximo passo
 Terminar a TopBar (menu ≡, bandeja, mídia, som/rede, sino) e depois o Dock. Medir a RAM a cada peça. Ainda não
 medido: quanto dos 84 MB é o motor do vidro (D3D + captura). Para saber, rodar uma vez sem `rf_glass::attach`.
