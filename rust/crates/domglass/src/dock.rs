@@ -311,7 +311,18 @@ impl Dock {
         if self.game_check() {
             return;
         }
-        let wins = winlist::windows();
+        let mut wins = winlist::windows();
+        // the Windows Explorer's icon stands for DomGlass's file manager: its window is listed under that icon
+        let files = crate::explorer::window();
+        if let Some(h) = files {
+            let exe = (winlist::all_pins().iter().map(|p| p.exe.clone()))
+                .chain(wins.iter().map(|w| w.exe.clone()))
+                .find(|e| crate::explorer::is_windows_explorer(e))
+                .unwrap_or_else(|| {
+                std::env::var("SystemRoot").map_or_else(|_| r"C:\Windows".to_string(), |r| r) + r"\explorer.exe"
+            });
+            wins.insert(0, winlist::AppWindow { hwnd: h, exe });
+        }
         let pins = winlist::all_pins();
         let pinned: Vec<String> = pins.iter().map(|p| p.exe.clone()).collect();
         let running: Vec<String> = wins.iter().map(|w| w.exe.clone()).collect();
@@ -432,7 +443,8 @@ impl Dock {
             };
             for (i, item) in self.items.iter().enumerate() {
                 if !self.icons.contains_key(&item.exe) {
-                    let bmp = icon_bitmap(&dc, &item.exe, (ICON * self.scale).round() as u32, dpi);
+                    let px = (ICON * self.scale).round() as u32;
+                    let bmp = if crate::explorer::is_windows_explorer(&item.exe) { files_icon(&dc, px, dpi) } else { icon_bitmap(&dc, &item.exe, px, dpi) };
                     self.icons.insert(item.exe.clone(), bmp);
                 }
                 if self.drag.is_some_and(|d| d.from == i) {
@@ -508,7 +520,11 @@ impl Dock {
                 unsafe {
                     match logic::click(item.wins.len(), focused) {
                         Click::Launch => {
-                            ShellExecuteW(None, w!("open"), &HSTRING::from(item.launch.as_str()), None, None, SW_SHOWNORMAL);
+                            if crate::explorer::is_windows_explorer(&item.exe) {
+                                crate::explorer::toggle(); // ours, not the Windows one
+                            } else {
+                                ShellExecuteW(None, w!("open"), &HSTRING::from(item.launch.as_str()), None, None, SW_SHOWNORMAL);
+                            }
                             if let Some(f) = self.fx.get_mut(&item.exe) {
                                 f.bounce = Some((Instant::now(), None));
                             }
@@ -973,6 +989,71 @@ fn launchpad_icon(dc: &ID2D1DeviceContext, px: u32, dpi: f32) -> Option<ID2D1Bit
     }
 }
 
+
+/// DomGlass's file manager in the dock, where the Windows Explorer's folder was: the same folder shape, in glass (a see-through
+/// back with its tab, a frosted front, rims lit from above), cool white like the Launchpad's tile.
+fn files_icon(dc: &ID2D1DeviceContext, px: u32, dpi: f32) -> Option<ID2D1Bitmap1> {
+    use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+    use windows::Win32::Graphics::Direct2D::{
+        D2D1_BITMAP_OPTIONS_TARGET, D2D1_COMBINE_MODE_UNION, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2, D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES,
+        ID2D1Brush, ID2D1Geometry,
+    };
+    use windows::core::Interface;
+    use windows_numerics::Vector2;
+    let tint = |a: f32| D2D1_COLOR_F { r: 0.82, g: 0.91, b: 1.0, a };
+    unsafe {
+        let props = D2D1_BITMAP_PROPERTIES1 {
+            pixelFormat: D2D1_PIXEL_FORMAT { format: DXGI_FORMAT_B8G8R8A8_UNORM, alphaMode: D2D1_ALPHA_MODE_PREMULTIPLIED },
+            dpiX: dpi,
+            dpiY: dpi,
+            bitmapOptions: D2D1_BITMAP_OPTIONS_TARGET,
+            ..Default::default()
+        };
+        let bmp = dc.CreateBitmap(D2D_SIZE_U { width: px, height: px }, None, 0, &props).ok()?;
+        let old = dc.GetTarget().ok();
+        dc.SetTarget(&bmp);
+        dc.Clear(Some(&tint(0.0)));
+        let k = ICON / 34.0; // drawn on a 34 DIP grid
+        let rr = |l: f32, t: f32, r: f32, b: f32, rad: f32| D2D1_ROUNDED_RECT {
+            rect: D2D_RECT_F { left: l * k, top: t * k, right: r * k, bottom: b * k },
+            radiusX: rad * k,
+            radiusY: rad * k,
+        };
+        // top to bottom over [t, b], (position, alpha)
+        let down = |t: f32, b: f32, stops: &[(f32, f32)]| -> Result<ID2D1Brush> {
+            let stops: Vec<D2D1_GRADIENT_STOP> = stops.iter().map(|&(p, a)| D2D1_GRADIENT_STOP { position: p, color: tint(a) }).collect();
+            let coll = (**dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP)?;
+            dc.CreateLinearGradientBrush(
+                &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: t * k }, endPoint: Vector2 { X: 0.0, Y: b * k } },
+                None,
+                &coll,
+            )?
+            .cast()
+        };
+        let drawn = (|| -> Result<()> {
+            let f = dc.GetFactory()?;
+            // the back: body and tab as one shape, so the glass is not doubled where they meet
+            let tab: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&rr(2.5, 4.5, 15.0, 12.0, 2.5))?.cast()?;
+            let body: ID2D1Geometry = f.CreateRoundedRectangleGeometry(&rr(2.5, 8.0, 31.5, 29.0, 3.5))?.cast()?;
+            let back = f.CreatePathGeometry()?;
+            let sink = back.Open()?;
+            tab.CombineWithGeometry(&body, D2D1_COMBINE_MODE_UNION, None, 0.1, &sink)?;
+            sink.Close()?;
+            dc.FillGeometry(&back, &down(4.5, 29.0, &[(0.0, 0.30), (1.0, 0.12)])?, None);
+            dc.DrawGeometry(&back, &down(4.5, 29.0, &[(0.0, 0.70), (1.0, 0.18)])?, 0.9 * k, None);
+            // the front: frosted, a sheen on its upper half, the brightest rim
+            let front = rr(2.5, 12.5, 31.5, 30.5, 3.5);
+            dc.FillRoundedRectangle(&front, &down(12.5, 30.5, &[(0.0, 0.46), (0.45, 0.24), (1.0, 0.16)])?);
+            dc.DrawRoundedRectangle(&front, &down(12.5, 30.5, &[(0.0, 0.95), (0.5, 0.35), (1.0, 0.2)])?, 1.0 * k, None);
+            // the light on its top edge
+            let line = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 0.9 }, None)?;
+            dc.DrawLine(Vector2 { X: 6.0 * k, Y: 13.6 * k }, Vector2 { X: 28.0 * k, Y: 13.6 * k }, &line, 0.8 * k, None);
+            Ok(())
+        })();
+        dc.SetTarget(old.as_ref());
+        drawn.map_err(|e| log::warn!("dock: files icon: {e}")).ok().map(|_| bmp)
+    }
+}
 /// The shell gives some icons straight alpha and some premultiplied: a colour above its alpha can only be straight.
 pub(crate) fn premultiply_if_straight(bgra: &mut [u8]) {
     let straight = bgra.chunks_exact(4).any(|p| p[0] > p[3] || p[1] > p[3] || p[2] > p[3]);

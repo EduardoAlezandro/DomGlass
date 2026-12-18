@@ -1027,6 +1027,16 @@ fn instance() -> Option<Rc<RefCell<Explorer>>> {
     })
 }
 
+/// The window, while it is on screen: the dock shows it under the Windows Explorer's icon (it is ours, so the window list skips it).
+pub fn window() -> Option<HWND> {
+    INSTANCE.with_borrow(|i| i.as_ref().and_then(|rc| rc.try_borrow().ok().filter(|e| e.v.visible).map(|e| e.v.hwnd)))
+}
+
+/// `explorer.exe` (the Windows Explorer's path, as the dock and the pins name it).
+pub fn is_windows_explorer(exe: &str) -> bool {
+    exe.rsplit(['\\', '/']).next().is_some_and(|n| n.eq_ignore_ascii_case("explorer.exe"))
+}
+
 /// `--open explorer` and the dock's menu: shows the window (in the user's folder the first time), or hides it when it is in front.
 pub fn toggle() {
     if let Some(rc) = instance()
@@ -3525,6 +3535,13 @@ mod tests {
 
     fn names(v: &[Entry]) -> Vec<&str> {
         v.iter().map(|e| e.name.as_str()).collect()
+    }
+
+    #[test]
+    fn the_windows_explorer_is_known_by_its_file_name() {
+        assert!(is_windows_explorer(r"C:\Windows\explorer.exe"));
+        assert!(is_windows_explorer("EXPLORER.EXE"));
+        assert!(!is_windows_explorer(r"C:\Apps\myexplorer.exe"));
     }
 
     #[test]
