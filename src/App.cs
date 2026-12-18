@@ -44,6 +44,7 @@ sealed class App : Application
         AppIndex.Refresh();
         Launcher.Warm();
         ControlCenter.Warm();
+        NotificationCenter.Warm();
         WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));
     }
 

@@ -37,6 +37,7 @@ sealed class ControlCenter : GlassPopup
 
     readonly System.Windows.Threading.DispatcherTimer poll = new() { Interval = TimeSpan.FromMilliseconds(250) };
     bool darkOn;
+    int syncTick;
     Radio? wifiRadio, btRadio;
     GlobalSystemMediaTransportControlsSession? media;
     bool loading;
@@ -202,6 +203,7 @@ sealed class ControlCenter : GlassPopup
     void SyncVolume()
     {
         if (volume.IsMouseCaptureWithin) return; // the user is dragging it
+        if (syncTick++ % 4 == 0) Volume.Reload(); // a different default output (headset, USB) would otherwise freeze the slider
         var level = Volume.Level * 100;
         if (Math.Abs(level - volume.Value) > 0.5) { loading = true; volume.Value = level; loading = false; }
         ShowMute();
