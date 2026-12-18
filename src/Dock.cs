@@ -1,4 +1,4 @@
-﻿using System.Diagnostics;
+using System.Diagnostics;
 using System.IO;
 using System.Windows;
 using System.Windows.Controls;
@@ -146,7 +146,7 @@ sealed class Dock : ShellWindow
         var fg = Native.GetForegroundWindow();
         int i = wins.FindIndex(x => x.Hwnd == fg);
         if (i >= 0 && wins.Count == 1) { Native.ShowWindow(fg, Native.SW_MINIMIZE); return; }
-        var next = wins[(i + 1) % wins.Count].Hwnd; // not focused â†’ first window; focused â†’ cycle
+        var next = wins[(i + 1) % wins.Count].Hwnd; // not focused → first window; focused → cycle
         if (Native.IsIconic(next)) Native.ShowWindow(next, Native.SW_RESTORE);
         Native.SetForegroundWindow(next);
     }

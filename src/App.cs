@@ -43,6 +43,7 @@ sealed class App : Application
         FileSearch.EnsureEverything();
         AppIndex.Refresh();
         Launcher.Warm();
+        ControlCenter.Warm();
         WinKey.Start(() => Dispatcher.BeginInvoke(new Action(Launcher.Toggle)));
     }
 
@@ -139,6 +140,40 @@ sealed class App : Application
                   <Border Background="#E61A1A22" BorderBrush="#40FFFFFF" BorderThickness="1" CornerRadius="6" Padding="9,5">
                     <ContentPresenter/>
                   </Border>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <!-- Slider: thin frosted track, white fill, white knob. -->
+          <Style x:Key="SliderPart" TargetType="RepeatButton">
+            <Setter Property="Focusable" Value="False"/>
+            <Setter Property="IsTabStop" Value="False"/>
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="RepeatButton">
+                  <Border Height="6" CornerRadius="3" Background="{TemplateBinding Background}"/>
+                </ControlTemplate>
+              </Setter.Value>
+            </Setter>
+          </Style>
+          <Style TargetType="Slider">
+            <Setter Property="Template">
+              <Setter.Value>
+                <ControlTemplate TargetType="Slider">
+                  <Grid Height="24">
+                    <Border Height="6" CornerRadius="3" Background="#33FFFFFF" VerticalAlignment="Center"/>
+                    <Track x:Name="PART_Track">
+                      <Track.DecreaseRepeatButton><RepeatButton Command="Slider.DecreaseLarge" Style="{StaticResource SliderPart}" Background="#E6FFFFFF"/></Track.DecreaseRepeatButton>
+                      <Track.IncreaseRepeatButton><RepeatButton Command="Slider.IncreaseLarge" Style="{StaticResource SliderPart}" Background="Transparent"/></Track.IncreaseRepeatButton>
+                      <Track.Thumb>
+                        <Thumb>
+                          <Thumb.Template>
+                            <ControlTemplate TargetType="Thumb"><Ellipse Width="16" Height="16" Fill="White"/></ControlTemplate>
+                          </Thumb.Template>
+                        </Thumb>
+                      </Track.Thumb>
+                    </Track>
+                  </Grid>
                 </ControlTemplate>
               </Setter.Value>
             </Setter>

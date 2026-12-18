@@ -21,7 +21,7 @@ sealed class TopBar : ShellWindow
             title);
         var right = Row(HorizontalAlignment.Right,
             battery,
-            IconButton("", "Wi-Fi, som e bateria", () => Native.SendKeys(Native.VK_LWIN, (byte)'A')),
+            IconButton("", "Central de controle", ControlCenter.Toggle),
             IconButton("", "Notificações", () => Native.SendKeys(Native.VK_LWIN, (byte)'N')),
             IconButton("", "Configurações do Vitral", SettingsWindow.Open));
 

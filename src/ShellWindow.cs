@@ -160,3 +160,54 @@ abstract class ShellWindow : Window
     }
 
 }
+
+/// Floating glass panel (search, control center): created once, shown on demand, hides when it loses focus.
+abstract class GlassPopup : Window
+{
+    [System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential)] struct POINT { public int X, Y; }
+    [System.Runtime.InteropServices.DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
+    [System.Runtime.InteropServices.DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dpiX, out uint dpiY);
+
+    protected IntPtr Hwnd;
+
+    protected GlassPopup()
+    {
+        WindowStyle = WindowStyle.None;
+        ResizeMode = ResizeMode.NoResize;
+        ShowInTaskbar = false;
+        Topmost = true;
+        Background = Brushes.Transparent;
+        Foreground = Brushes.White;
+        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
+        FontSize = 13;
+        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
+        Deactivated += (_, _) => Hide();
+        SourceInitialized += (_, _) =>
+        {
+            Hwnd = new WindowInteropHelper(this).Handle;
+            HwndSource.FromHwnd(Hwnd).CompositionTarget.BackgroundColor = Colors.Transparent;
+            var ex = (long)Native.GetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE);
+            Native.SetWindowLongPtr(Hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
+            Native.ApplyGlass(Hwnd);
+        };
+        new WindowInteropHelper(this).EnsureHandle();
+    }
+
+    /// The monitor under the mouse: its work area (physical px) and DPI scale.
+    protected static (System.Drawing.Rectangle Work, double Scale) UnderMouse()
+    {
+        var pt = Forms.Cursor.Position;
+        GetDpiForMonitor(MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, 2), 0, out uint dpi, out _);
+        return (Forms.Screen.FromPoint(pt).WorkingArea, dpi / 96.0);
+    }
+
+    /// Show at a physical-pixel rect and take keyboard focus.
+    protected void ShowAt(int x, int y, int w, int h)
+    {
+        Native.ApplyGlass(Hwnd); // picks up a changed glass strength
+        Native.SetWindowPos(Hwnd, IntPtr.Zero, x, y, w, h, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        Show();
+        Activate();
+        Native.SetForegroundWindow(Hwnd);
+    }
+}

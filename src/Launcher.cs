@@ -14,7 +14,7 @@ namespace Vitral;
 
 /// Start replacement: search box + all apps, files, folders and a calculator.
 /// Created once and only hidden/shown, so opening is instant.
-sealed class Launcher : Window
+sealed class Launcher : GlassPopup
 {
     static Launcher? instance;
     public static void Warm() => instance ??= new Launcher();
@@ -24,30 +24,15 @@ sealed class Launcher : Window
         if (instance!.IsVisible) instance.Hide(); else instance.Open();
     }
 
-    [StructLayout(LayoutKind.Sequential)] struct POINT { public int X, Y; }
-    [DllImport("user32.dll")] static extern IntPtr MonitorFromPoint(POINT pt, uint flags);
-    [DllImport("shcore.dll")] static extern int GetDpiForMonitor(IntPtr mon, int type, out uint dpiX, out uint dpiY);
-
     const double W = 680, H = 540;
     readonly TextBox box;
     readonly TextBlock hint;
     readonly ListBox list;
     ObservableCollection<Result> results = new();
-    IntPtr hwnd;
     int seq;
 
     Launcher()
     {
-        WindowStyle = WindowStyle.None;
-        ResizeMode = ResizeMode.NoResize;
-        ShowInTaskbar = false;
-        Topmost = true;
-        Background = Brushes.Transparent;
-        Foreground = Brushes.White;
-        FontFamily = new FontFamily("Segoe UI Variable Text, Segoe UI");
-        FontSize = 13;
-        WindowChrome.SetWindowChrome(this, new WindowChrome { CaptionHeight = 0, GlassFrameThickness = new Thickness(-1), ResizeBorderThickness = new Thickness(0), UseAeroCaptionButtons = false });
-
         box = new TextBox
         {
             FontSize = 20, Background = Brushes.Transparent, BorderThickness = new Thickness(0),
@@ -93,42 +78,19 @@ sealed class Launcher : Window
             if (ItemsControl.ContainerFromElement(list, (DependencyObject)e.OriginalSource) is ListBoxItem { Content: Result r })
                 OpenResult(r, Keyboard.Modifiers.HasFlag(ModifierKeys.Control));
         };
-        Deactivated += (_, _) => Hide();
-
-        SourceInitialized += (_, _) =>
-        {
-            hwnd = new WindowInteropHelper(this).Handle;
-            HwndSource.FromHwnd(hwnd).CompositionTarget.BackgroundColor = Colors.Transparent;
-            var ex = (long)Native.GetWindowLongPtr(hwnd, Native.GWL_EXSTYLE);
-            Native.SetWindowLongPtr(hwnd, Native.GWL_EXSTYLE, (IntPtr)(ex | Native.WS_EX_TOOLWINDOW));
-            Native.ApplyGlass(hwnd);
-        };
-        new WindowInteropHelper(this).EnsureHandle();
-    }
-
-    void Open()
-    {
-        AppIndex.Refresh(); // background; new installs show up on the next open
-        Native.ApplyGlass(hwnd); // picks up a changed glass strength
-        Place();
-        box.Clear();
-        _ = Search("");
-        Show();
-        Activate();
-        Native.SetForegroundWindow(hwnd);
-        box.Focus();
-        Keyboard.Focus(box);
     }
 
     /// Centered near the top of the monitor under the mouse.
-    void Place()
+    void Open()
     {
-        var pt = Forms.Cursor.Position;
-        var wa = Forms.Screen.FromPoint(pt).WorkingArea;
-        GetDpiForMonitor(MonitorFromPoint(new POINT { X = pt.X, Y = pt.Y }, 2), 0, out uint dpi, out _);
-        double s = dpi / 96.0;
+        AppIndex.Refresh(); // background; new installs show up on the next open
+        box.Clear();
+        _ = Search("");
+        var (wa, s) = UnderMouse();
         int w = (int)(W * s), h = (int)(H * s);
-        Native.SetWindowPos(hwnd, IntPtr.Zero, wa.X + (wa.Width - w) / 2, wa.Y + (int)(wa.Height * 0.12), w, h, Native.SWP_NOZORDER | Native.SWP_NOACTIVATE);
+        ShowAt(wa.X + (wa.Width - w) / 2, wa.Y + (int)(wa.Height * 0.12), w, h);
+        box.Focus();
+        Keyboard.Focus(box);
     }
 
     async Task Search(string text)
