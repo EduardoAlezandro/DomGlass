@@ -19,7 +19,6 @@ use crate::search::{self, Act, Item};
 use crate::ui::{self, Align, Argb, Canvas, Panel, R, Style, TextBox, Weight, Win, white};
 
 const T_CARET: usize = 1;
-const T_GLIDE: usize = 2;
 const T_FILES: usize = 3;
 const RADIUS: f32 = 26.0;
 const HEAD_H: f32 = 72.0;
@@ -28,6 +27,7 @@ const CHIPS_H: f32 = 40.0;
 const CHIP: Style = Style::new(12.5, Weight::Semi, Align::Center);
 /// The frame clock's id of the sliding filter pill (the window's transition has its own).
 const PILL: u8 = 2;
+const GLIDE: u8 = 4;
 const FOOT_H: f32 = 34.0;
 const DETAILS_W: f32 = 300.0;
 const HEADER_ROW: f32 = 30.0;
@@ -430,12 +430,13 @@ impl Launcher {
         self.visible = false;
         HELD.store(false, std::sync::atomic::Ordering::Relaxed);
         unsafe {
-            for t in [T_CARET, T_GLIDE, T_FILES] {
+            for t in [T_CARET, T_FILES] {
                 let _ = KillTimer(Some(self.win.hwnd), t);
             }
         }
         crate::pop::hide(self.win.hwnd);
         self.gliding = false;
+        anim::frames_off_for(self.win.hwnd, GLIDE);
         self.save_layout();
         self.icons.clear(); // the bitmaps are rebuilt from the shared pixel cache on the next open
     }
@@ -538,6 +539,21 @@ impl Launcher {
     }
 
     /// One display frame of the pill.
+    /// One vsync step of the wheel glide; the paint happens in `pill_frame`.
+    fn glide_frame(&mut self) {
+        if !self.gliding {
+            return;
+        }
+        let now = Instant::now();
+        let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
+        self.last_frame = now;
+        self.scroll = ui::glide(self.scroll, self.target, dt);
+        if self.scroll == self.target {
+            self.gliding = false;
+            anim::frames_off_for(self.win.hwnd, GLIDE);
+        }
+    }
+
     fn pill_frame(&mut self) {
         let dt = self.clock.tick();
         let moving = self.pill_x.step(dt) | self.pill_w.step(dt);
@@ -839,7 +855,8 @@ fn thumb_bitmap(dc: &windows::Win32::Graphics::Direct2D::ID2D1DeviceContext, cac
 
 fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usize>, hover: Option<usize>, scroll: f32, icons: &mut HashMap<(String, u32), Option<ID2D1Bitmap1>>) {
     let l = g.list;
-    c.clip(l);
+    let hidden_below = tops.last().copied().unwrap_or(0.0) - l.h - scroll;
+    let layered = c.fade_clip(l, scroll.clamp(0.0, 24.0), hidden_below.clamp(0.0, 24.0));
     for (i, it) in items.iter().enumerate() {
         let y = l.y - scroll + tops[i];
         let h = tops[i + 1] - tops[i];
@@ -873,7 +890,7 @@ fn paint_list(c: &Canvas, g: &Geo, items: &[Item], tops: &[f32], sel: Option<usi
         c.text(&it.title, title_style, R::new(tx, row.y + 6.0, tw, h / 2.0 - 4.0 + if it.is_top { 2.0 } else { 0.0 }), 0xFFFF_FFFF);
         c.text(&it.subtitle, sub_style, R::new(tx, row.y + h / 2.0 - 1.0, tw, h / 2.0 - 7.0), white(0x99));
     }
-    c.unclip();
+    c.unfade(layered);
     // a thin thumb, only a faint one
     let total = tops.last().copied().unwrap_or(0.0);
     if total > l.h && l.h > 0.0 {
@@ -980,19 +997,6 @@ impl Panel for Launcher {
                     }
                     self.add_files();
                 }
-                T_GLIDE => {
-                    let now = Instant::now();
-                    let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
-                    self.last_frame = now;
-                    self.scroll = ui::glide(self.scroll, self.target, dt);
-                    if self.scroll == self.target {
-                        self.gliding = false;
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), T_GLIDE);
-                        }
-                    }
-                    self.paint();
-                }
                 _ => return None,
             },
             WM_CHAR => {
@@ -1024,9 +1028,7 @@ impl Panel for Launcher {
                     if !self.gliding {
                         self.gliding = true;
                         self.last_frame = Instant::now();
-                        unsafe {
-                            SetTimer(Some(hwnd), T_GLIDE, 8, None);
-                        }
+                        anim::frames_on_for(hwnd, GLIDE);
                     }
                 }
                 self.paint();
@@ -1041,6 +1043,7 @@ impl Panel for Launcher {
                 }
             }
             anim::WM_FRAME => {
+                self.glide_frame();
                 self.pill_frame();
                 return Some(LRESULT(0));
             }

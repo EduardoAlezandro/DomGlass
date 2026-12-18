@@ -26,7 +26,7 @@ const PILL_H: f32 = 36.0;
 const GRID_TOP: f32 = PILL_TOP + PILL_H + 28.0;
 const BOTTOM: f32 = 24.0;
 const T_CARET: usize = 1;
-const T_GLIDE: usize = 2;
+const GLIDE: u8 = 4;
 
 /// How many columns fit a sheet of `w` DIP (3 to 8).
 pub fn cols_for(w: f32) -> usize {
@@ -168,8 +168,8 @@ impl Launchpad {
         HELD.store(false, Ordering::Relaxed);
         unsafe {
             let _ = KillTimer(Some(self.win.hwnd), T_CARET);
-            let _ = KillTimer(Some(self.win.hwnd), T_GLIDE);
         }
+        crate::anim::frames_off_for(self.win.hwnd, GLIDE);
         crate::pop::hide(self.win.hwnd);
         self.icons.clear();
     }
@@ -201,6 +201,7 @@ impl Launchpad {
         if !self.visible {
             return;
         }
+        let max_scroll = self.max_scroll();
         let (tb, tiles, cols, scroll, hover, caret_on) = (&self.tb, &self.tiles, self.cols, self.scroll, self.hover, self.caret_on);
         let icons = &mut self.icons;
         let r = self.win.draw(1.0, |c, w, h| {
@@ -220,7 +221,7 @@ impl Launchpad {
                 c.fill(R::new(f.x + ui::text_width(tb.before_caret(), style), f.y + 4.0, 1.5, f.h - 8.0), 0xFFFF_FFFF);
             }
             let view = R::new(0.0, GRID_TOP, w, h - GRID_TOP - BOTTOM);
-            c.clip(view);
+            let layered = c.fade_clip(view, scroll.clamp(0.0, 32.0), (max_scroll - scroll).clamp(0.0, 32.0)); // edges fade only with tiles beyond them;
             let x0 = (w - cols as f32 * CELL) / 2.0;
             for (i, (name, target)) in tiles.iter().enumerate() {
                 let (cx, cy) = (x0 + (i % cols) as f32 * CELL, GRID_TOP - scroll + (i / cols) as f32 * CELL);
@@ -244,7 +245,7 @@ impl Launchpad {
                 c.text(name, Style::new(12.0, Weight::Normal, Align::Center).wrapped(), label, 0xFFFF_FFFF);
                 c.unclip();
             }
-            c.unclip();
+            c.unfade(layered);
         });
         if let Err(e) = r {
             log::warn!("launchpad: draw failed: {e}");
@@ -321,21 +322,24 @@ impl Panel for Launchpad {
                     self.caret_on = !self.caret_on;
                     self.paint();
                 }
-                T_GLIDE => {
+                _ => return None,
+            },
+            crate::anim::WM_FRAME => {
+                if self.gliding {
                     let now = Instant::now();
                     let dt = now.duration_since(self.last_frame).as_secs_f32().min(0.05);
                     self.last_frame = now;
                     self.scroll = ui::glide(self.scroll, self.target, dt);
                     if self.scroll == self.target {
                         self.gliding = false;
-                        unsafe {
-                            let _ = KillTimer(Some(hwnd), T_GLIDE);
-                        }
                     }
                     self.paint();
                 }
-                _ => return None,
-            },
+                if !self.gliding {
+                    crate::anim::frames_off_for(hwnd, GLIDE);
+                }
+                return Some(LRESULT(0));
+            }
             WM_CHAR => {
                 let u = wp.0 as u16;
                 let ch = if (0xD800..0xDC00).contains(&u) {
@@ -362,9 +366,7 @@ impl Panel for Launchpad {
                 if !self.gliding {
                     self.gliding = true;
                     self.last_frame = Instant::now();
-                    unsafe {
-                        SetTimer(Some(hwnd), T_GLIDE, 8, None);
-                    }
+                    crate::anim::frames_on_for(hwnd, GLIDE);
                 }
                 return Some(LRESULT(0));
             }

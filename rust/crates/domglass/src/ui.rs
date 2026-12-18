@@ -236,6 +236,58 @@ impl Canvas {
     pub fn unclip(&self) {
         unsafe { self.dc.PopAxisAlignedClip() }
     }
+    /// Like `clip`, but the top `top` DIP and bottom `bottom` DIP fade to nothing (scrolling content dissolving at the
+    /// view's edges; pass 0 for an edge with nothing beyond it). Pairs with `unfade`; returns false (nothing pushed, plain
+    /// clip used) if the gradient could not be made.
+    pub fn fade_clip(&self, r: R, top: f32, bottom: f32) -> bool {
+        use windows::Win32::Graphics::Direct2D::Common::D2D1_GRADIENT_STOP;
+        use windows::Win32::Graphics::Direct2D::*;
+        use windows_numerics::{Matrix3x2, Vector2};
+        let b = self.rect(r);
+        let (t, u) = fade_stops(r.h, top, bottom);
+        let stop = |position: f32, a: f32| D2D1_GRADIENT_STOP { position, color: D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a } };
+        let stops = [stop(0.0, if t > 0.0 { 0.0 } else { 1.0 }), stop(t, 1.0), stop(u, 1.0), stop(1.0, if u < 1.0 { 0.0 } else { 1.0 })];
+        let brush = unsafe {
+            (*self.dc).CreateGradientStopCollection(&stops, D2D1_GAMMA_2_2, D2D1_EXTEND_MODE_CLAMP).and_then(|coll| {
+                self.dc.CreateLinearGradientBrush(
+                    &D2D1_LINEAR_GRADIENT_BRUSH_PROPERTIES { startPoint: Vector2 { X: 0.0, Y: b.top }, endPoint: Vector2 { X: 0.0, Y: b.bottom } },
+                    None,
+                    &coll,
+                )
+            })
+        };
+        let Ok(brush) = brush else {
+            self.clip(r);
+            return false;
+        };
+        let params = D2D1_LAYER_PARAMETERS1 {
+            contentBounds: b,
+            geometricMask: std::mem::ManuallyDrop::new(None),
+            maskAntialiasMode: D2D1_ANTIALIAS_MODE_PER_PRIMITIVE,
+            maskTransform: Matrix3x2::identity(),
+            opacity: 1.0,
+            opacityBrush: std::mem::ManuallyDrop::new(windows::core::Interface::cast(&brush).ok()),
+            layerOptions: D2D1_LAYER_OPTIONS1_NONE,
+        };
+        unsafe { self.dc.PushLayer(&params, None) };
+        let _ = std::mem::ManuallyDrop::into_inner(params.opacityBrush); // PushLayer took its own reference
+        true
+    }
+    /// Ends a `fade_clip` (pass what it returned).
+    pub fn unfade(&self, layered: bool) {
+        if layered {
+            unsafe { self.dc.PopLayer() }
+        } else {
+            self.unclip();
+        }
+    }
+}
+
+/// Where a view of height `h` stops fading in and starts fading out, as gradient positions (0..1), for fade edges of
+/// `top` and `bottom` DIP; the edges never cross the middle.
+pub fn fade_stops(h: f32, top: f32, bottom: f32) -> (f32, f32) {
+    let h = h.max(1.0);
+    ((top.max(0.0) / h).min(0.5), 1.0 - (bottom.max(0.0) / h).min(0.5))
 }
 
 /// An icon as a Direct2D bitmap of this window's device, made from the shared pixel cache and kept in `cache`.
@@ -653,6 +705,14 @@ mod tests {
         let mut e = TextBox::default();
         e.select_all();
         assert!(!e.all, "nothing to select");
+    }
+
+    #[test]
+    fn fade_edges_are_proportional_and_never_cross() {
+        assert_eq!(fade_stops(400.0, 0.0, 0.0), (0.0, 1.0)); // nothing beyond either edge: no fade
+        assert_eq!(fade_stops(400.0, 40.0, 20.0), (0.1, 0.95));
+        assert_eq!(fade_stops(40.0, 100.0, 100.0), (0.5, 0.5)); // a tiny view caps at the middle
+        assert_eq!(fade_stops(0.0, -5.0, 0.0), (0.0, 1.0));
     }
 
     #[test]

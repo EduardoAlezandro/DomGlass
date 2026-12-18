@@ -1062,7 +1062,9 @@ fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT
             &coll,
         )?;
         let below = D2D_RECT_F { left: r.left - 2.0, top: m, right: r.right + 2.0, bottom };
-        dc.PushLayer(&layer(below, alpha, Some(&fade.cast()?)), None);
+        let params = layer(below, alpha, Some(&fade.cast()?));
+        dc.PushLayer(&params, None);
+        let _ = std::mem::ManuallyDrop::into_inner(params.opacityBrush); // PushLayer holds its own reference: drop ours, or one brush leaks per frame
         let mirror = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: -k, M31: r.left, M32: m + (r.bottom - r.top) };
         dc.SetTransform(&mirror);
         dc.DrawImage(&blurred(1.2)?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
