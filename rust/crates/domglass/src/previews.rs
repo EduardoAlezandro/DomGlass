@@ -121,6 +121,7 @@ pub fn close_all() {
             && let Ok(mut p) = rc.try_borrow_mut()
         {
             p.hide();
+            crate::pop::cut(p.win.hwnd);
             rf_glass::detach(p.win.hwnd.0 as isize);
             ui::unregister_panel(p.win.hwnd);
             unsafe {
@@ -195,6 +196,8 @@ impl Previews {
                 let _ = ShowWindow(self.win.hwnd, SW_SHOWNOACTIVATE);
                 SetTimer(Some(self.win.hwnd), T_WATCH, 100, None);
             }
+            let opts = GlassOptions { radius_px: Some(RADIUS * s), cut_corners: true, ..GlassOptions::window(true) };
+            crate::pop::show(self.win.hwnd, &self.win.gfx.visual, &self.win.gfx.dcomp, opts, crate::pop::PREVIEW);
             rf_glass::shown(self.win.hwnd.0 as isize);
         }
         self.place_thumbs();
@@ -243,8 +246,8 @@ impl Previews {
         self.icons.clear();
         unsafe {
             let _ = KillTimer(Some(self.win.hwnd), T_WATCH);
-            let _ = ShowWindow(self.win.hwnd, SW_HIDE);
         }
+        crate::pop::hide(self.win.hwnd);
     }
 
     fn paint(&mut self) {

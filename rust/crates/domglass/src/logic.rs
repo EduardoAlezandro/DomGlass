@@ -166,11 +166,6 @@ pub fn reorder(list: &[String], from: usize, to: usize) -> Vec<String> {
     v
 }
 
-/// Ease-out cubic of the slide (C#: Dock.Step), `p` in 0..=1.
-pub fn ease_out(p: f32) -> f32 {
-    1.0 - (1.0 - p.clamp(0.0, 1.0)).powi(3)
-}
-
 #[cfg(test)]
 mod dock_tests {
     use super::*;
@@ -242,13 +237,5 @@ mod dock_tests {
         let bottom = DOCK_DIP - (top + ICON + 4.0 + 4.0);
         assert_eq!(top, bottom);
         assert_eq!(top, 11.0);
-    }
-
-    #[test]
-    fn ease_out_ends_where_it_should() {
-        assert_eq!(ease_out(0.0), 0.0);
-        assert_eq!(ease_out(1.0), 1.0);
-        assert_eq!(ease_out(2.0), 1.0);
-        assert!(ease_out(0.5) > 0.5);
     }
 }

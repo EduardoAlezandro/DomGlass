@@ -5,14 +5,13 @@ use std::cell::{Cell, RefCell};
 use std::time::Instant;
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Direct2D::ID2D1DeviceContext;
-use windows::Win32::Graphics::DirectComposition::IDCompositionVisual3;
 use windows::Win32::Graphics::Dwm::{DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_DONOTROUND, DwmSetWindowAttribute};
 use windows::Win32::Graphics::Dxgi::Common::{DXGI_ALPHA_MODE_PREMULTIPLIED, DXGI_FORMAT_B8G8R8A8_UNORM};
 use windows::Win32::Graphics::Gdi::{GetMonitorInfoW, HMONITOR, MONITORINFO, ScreenToClient};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, ReleaseCapture, SetCapture, TME_LEAVE, TRACKMOUSEEVENT, TrackMouseEvent};
 use windows::Win32::UI::WindowsAndMessaging::*;
-use windows::core::{Interface, PCWSTR, Result, w};
+use windows::core::{PCWSTR, Result, w};
 
 use crate::bar::Gfx;
 use crate::draw::{Fonts, R, Ui};
@@ -79,8 +78,6 @@ thread_local! {
 
 const CLASS: PCWSTR = w!("DomGlass.Panel");
 const POLL_TIMER: usize = 1;
-const FADE_TIMER: usize = 2;
-const FADE_MS: u128 = 200;
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
 /// `--open` (tests): the panel opens without a click, so it never gets the focus; it stays until the program ends.
@@ -135,6 +132,7 @@ pub fn toggle(kind: Kind, hmon: HMONITOR, scale: f32) {
 pub fn close_all() {
     PANELS.with_borrow_mut(|ps| {
         for p in ps.drain(..) {
+            crate::pop::cut(p.hwnd);
             rf_glass::detach(p.hwnd.0 as isize);
             unsafe {
                 let _ = DestroyWindow(p.hwnd);
@@ -233,13 +231,12 @@ impl Panel {
         self.mouse = None;
         self.down = false;
         self.paint();
+        let style = if self.content.centered_on_cursor() { crate::pop::PANEL_CENTER_TOP } else { crate::pop::PANEL_RIGHT };
+        crate::pop::show(self.hwnd, &self.gfx.visual, &self.gfx.dcomp, opts, style);
         unsafe {
-            self.set_opacity(0.0);
-            let _ = self.gfx.dcomp.Commit();
             let _ = ShowWindow(self.hwnd, SW_SHOW);
             let _ = SetForegroundWindow(self.hwnd);
             SetTimer(Some(self.hwnd), POLL_TIMER, if self.content.stay_open() { 100 } else { 250 }, None);
-            SetTimer(Some(self.hwnd), FADE_TIMER, 16, None);
         }
         rf_glass::shown(self.hwnd.0 as isize);
         CHANGED.set(true);
@@ -253,32 +250,9 @@ impl Panel {
         self.content.close();
         unsafe {
             let _ = KillTimer(Some(self.hwnd), POLL_TIMER);
-            let _ = KillTimer(Some(self.hwnd), FADE_TIMER);
-            let _ = ShowWindow(self.hwnd, SW_HIDE);
         }
+        crate::pop::hide(self.hwnd);
         CHANGED.set(true);
-    }
-
-    fn set_opacity(&self, v: f32) {
-        unsafe {
-            if let Ok(v3) = self.gfx.visual.cast::<IDCompositionVisual3>() {
-                let _ = v3.SetOpacity2(v);
-            }
-        }
-    }
-
-    // ponytail: the C# pop also scaled from 95 % and slid 10 DIP, and faded out 120 ms before hiding; here it fades in and hides at once.
-    /// Content fades in (C#: AnimateIn, 200 ms opacity).
-    fn fade(&mut self) {
-        let t = (self.shown_at.elapsed().as_millis() as f32 / FADE_MS as f32).min(1.0);
-        let eased = 1.0 - (1.0 - t).powi(3);
-        unsafe {
-            self.set_opacity(eased);
-            let _ = self.gfx.dcomp.Commit();
-            if t >= 1.0 {
-                let _ = KillTimer(Some(self.hwnd), FADE_TIMER);
-            }
-        }
     }
 
     /// One frame. `clicked`/`pressed` are only set for the frame that carries that event.
@@ -381,6 +355,10 @@ impl Panel {
 }
 
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == crate::anim::WM_FRAME {
+        crate::pop::frame(hwnd);
+        return LRESULT(0);
+    }
     // a message sent from inside one of our own calls (ShowWindow, SetWindowPos) finds the list borrowed: default handling
     match with_panels(|ps| ps.iter_mut().find(|p| p.hwnd == hwnd).map(|p| on_message(p, hwnd, msg, wp, lp))) {
         Some(Some(r)) => r,
@@ -409,7 +387,6 @@ fn on_message(p: &mut Panel, hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LR
                         p.frame(Ev::default());
                     }
                 }
-                FADE_TIMER => p.fade(),
                 _ => {}
             }
             LRESULT(0)

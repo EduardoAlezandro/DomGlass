@@ -19,10 +19,12 @@ pub enum Cmd {
     Notifications,
     Tray,
     Previews,
+    /// demo of the genie: the first window on a dock's monitor goes into its icon and comes back
+    Genie,
 }
 
 impl Cmd {
-    pub const ALL: [Cmd; 6] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews];
+    pub const ALL: [Cmd; 7] = [Cmd::Search, Cmd::Launchpad, Cmd::Control, Cmd::Notifications, Cmd::Tray, Cmd::Previews, Cmd::Genie];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -32,6 +34,7 @@ impl Cmd {
             Cmd::Notifications => "notifications",
             Cmd::Tray => "tray",
             Cmd::Previews => "previews",
+            Cmd::Genie => "genie",
         }
     }
 
@@ -40,7 +43,7 @@ impl Cmd {
     }
 
     fn event(self) -> String {
-        format!("DomGlass.Rs.Open.{}", self.name())
+        ns(&format!("DomGlass.Rs.Open.{}", self.name()))
     }
 }
 
@@ -50,6 +53,7 @@ pub fn dispatch(c: Cmd) {
         Cmd::Search => crate::launcher::toggle(),
         Cmd::Launchpad => crate::launchpad::toggle(),
         Cmd::Previews => crate::dock::peek(),
+        Cmd::Genie => crate::dock::genie_demo(),
         Cmd::Control | Cmd::Notifications | Cmd::Tray => crate::bar::open_panel(c.name()),
     }
 }
@@ -57,10 +61,19 @@ pub fn dispatch(c: Cmd) {
 const EXIT_EVENT: &str = "DomGlass.Rs.Exit";
 const MUTEX: &str = "DomGlass.Rs.SingleInstance";
 
+/// `DOMGLASS_INSTANCE=<name>` gives a test run its own mutex and events, so it runs beside the instance in use and `--exit` /
+/// `--open` with the same variable reach only it.
+fn ns(name: &str) -> String {
+    match std::env::var("DOMGLASS_INSTANCE") {
+        Ok(s) if !s.is_empty() => format!("{name}.{s}"),
+        _ => name.to_string(),
+    }
+}
+
 /// True for the first instance (the mutex stays held until the process ends); false when another one is running.
 pub fn first_instance() -> bool {
     unsafe {
-        match CreateMutexW(None, true, &HSTRING::from(MUTEX)) {
+        match CreateMutexW(None, true, &HSTRING::from(ns(MUTEX))) {
             // the handle has no Drop: the mutex stays held for the life of the process
             Ok(_) => windows::Win32::Foundation::GetLastError() != windows::Win32::Foundation::ERROR_ALREADY_EXISTS,
             Err(_) => true,
@@ -84,7 +97,7 @@ fn signal(name: &str) -> bool {
 
 /// `--exit`: asks the running instance to close cleanly.
 pub fn send_exit() -> bool {
-    signal(EXIT_EVENT)
+    signal(&ns(EXIT_EVENT))
 }
 
 /// `--open <panel>`: asks the running instance to show a panel.
@@ -94,7 +107,7 @@ pub fn send(c: Cmd) -> bool {
 
 /// The waiter thread: blocks on the events and posts what it hears to the UI thread `tid`.
 pub fn serve(tid: u32) {
-    let names: Vec<String> = std::iter::once(EXIT_EVENT.to_string()).chain(Cmd::ALL.iter().map(|c| c.event())).collect();
+    let names: Vec<String> = std::iter::once(ns(EXIT_EVENT)).chain(Cmd::ALL.iter().map(|c| c.event())).collect();
     let mut handles: Vec<isize> = Vec::new();
     for n in &names {
         match unsafe { CreateEventW(None, false, false, &HSTRING::from(n.as_str())) } {
@@ -131,7 +144,7 @@ mod tests {
         }
         assert_eq!(Cmd::parse("menu"), None);
         assert_eq!(Cmd::parse(""), None);
-        assert_eq!(Cmd::ALL.len(), 6);
+        assert_eq!(Cmd::ALL.len(), 7);
     }
 
     #[test]

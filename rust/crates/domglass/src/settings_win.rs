@@ -122,6 +122,7 @@ pub fn close_all() {
         if let Some(rc) = i.take()
             && let Ok(s) = rc.try_borrow()
         {
+            crate::pop::cut(s.win.hwnd);
             rf_glass::detach(s.win.hwnd.0 as isize);
             ui::unregister_panel(s.win.hwnd);
             unsafe {
@@ -202,6 +203,8 @@ impl SettingsWin {
             let _ = ShowWindow(self.win.hwnd, SW_SHOW);
             SetTimer(Some(self.win.hwnd), 1, 530, None);
         }
+        let opts = GlassOptions { radius_px: Some(RADIUS * mon.scale), cut_corners: true, ..GlassOptions::window(true) };
+        crate::pop::show(self.win.hwnd, &self.win.gfx.visual, &self.win.gfx.dcomp, opts, crate::pop::DIALOG);
         rf_glass::shown(self.win.hwnd.0 as isize);
         ui::force_foreground(self.win.hwnd);
         self.paint();
@@ -211,8 +214,8 @@ impl SettingsWin {
         self.visible = false;
         unsafe {
             let _ = KillTimer(Some(self.win.hwnd), 1);
-            let _ = ShowWindow(self.win.hwnd, SW_HIDE);
         }
+        crate::pop::hide(self.win.hwnd);
     }
 
     /// The settings as the controls say, over the current ones (layouts, orders and the tray's lists are kept).

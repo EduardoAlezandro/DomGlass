@@ -22,6 +22,7 @@ use windows::Win32::UI::Shell::{IShellItemImageFactory, SHCreateItemFromParsingN
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{HSTRING, PCWSTR, Result, w};
 
+use crate::anim::{self, Clock, Spring};
 use crate::bar::Gfx;
 use crate::lucide::{self, Icon};
 use crate::logic::{self, Click, DOCK_DIP, DOCK_GAP, DOCK_PAD, ICON, ITEM_W, Rect};
@@ -31,8 +32,18 @@ use crate::{launchpad, previews, settings, winlist};
 const LAUNCHPAD_GLYPH: f32 = 26.0;
 const CLASS: PCWSTR = w!("DomGlass.Dock");
 const HOVER_TIMER: usize = 1;
-const ANIM_TIMER: usize = 2;
-const SLIDE_MS: f32 = 230.0;
+/// Room above the glass (DIP) for an icon that grows under the pointer or bounces while its app starts; the window is that much
+/// taller than the glass, and transparent there.
+const HEAD: f32 = 22.0;
+/// Corner radius of the glass (DIP).
+const RADIUS: f32 = 18.0;
+/// How much an icon grows under the pointer, and how far it rises (DIP).
+const LIFT_SCALE: f32 = 0.16;
+const LIFT_DIP: f32 = 4.0;
+/// The bounce of an app that is starting (DIP).
+const BOUNCE_DIP: f32 = 14.0;
+/// The Launchpad tile's key in the animation map.
+const TILE: &str = "\u{0}launchpad";
 /// The pointer rests this long on an icon before its windows show (C#: Previews).
 const REST_MS: u128 = 450;
 /// Movement (DIP) before a press becomes a drag.
@@ -49,6 +60,24 @@ struct Item {
     wins: Vec<HWND>,
     from_taskbar: bool,
     pinned: bool,
+}
+
+/// The motion of one icon: grows under the pointer, sinks while pressed, scales in when its app first shows up, bounces while its
+/// app starts (C#: Dock's hover and launch animations).
+struct Fx {
+    lift: Spring,
+    press: Spring,
+    appear: Spring,
+    /// started, and when it stops (set once the app has a window: the current bounce lands first)
+    bounce: Option<(Instant, Option<f32>)>,
+}
+
+impl Fx {
+    fn new(appear: f32) -> Fx {
+        let mut a = Spring::new(appear, anim::BOUNCY);
+        a.to(1.0);
+        Fx { lift: Spring::new(0.0, anim::SNAPPY), press: Spring::new(0.0, (0.18, 1.0)), appear: a, bounce: None }
+    }
 }
 
 /// An icon being dragged: where it came from, where it would land, and the pointer's x (DIP from the glass's left edge).
@@ -75,7 +104,12 @@ pub struct Dock {
     x: i32,
     cur_y: i32,
     shown: bool,
-    anim: Option<(Instant, i32, i32)>,
+    /// window y in px, on a spring (the slide)
+    y: Spring,
+    clock: Clock,
+    fx: HashMap<String, Fx>,
+    /// pointer x over the glass, DIP from its left edge
+    pointer: Option<f32>,
     last_near: Instant,
     accent: D2D1_COLOR_F,
     /// slot and x (px) of the button press, until release
@@ -131,6 +165,38 @@ pub fn peek() {
     });
 }
 
+/// `--open genie`: the first window on a dock's monitor goes into its icon, and comes back out 1.5 s later.
+pub fn genie_demo() {
+    let pick = DOCKS.with(|c| {
+        let v = c.try_borrow().ok()?;
+        v.iter().find_map(|d| {
+            d.items.iter().enumerate().find_map(|(i, it)| {
+                it.wins.iter().find(|&&h| unsafe { !IsIconic(h).as_bool() } && on_monitor(h, d.monitor)).map(|&h| (h, d.icon_screen_rect(i), d.hwnd))
+            })
+        })
+    });
+    let Some((h, icon, dock)) = pick else {
+        log::info!("genie demo: no window on a dock's monitor");
+        return;
+    };
+    log::info!("genie demo: {:?}", h.0);
+    crate::genie::minimize(h, icon, dock);
+    let (dock, h) = (dock.0 as isize, h.0 as usize);
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        unsafe {
+            let _ = PostMessageW(Some(HWND(dock as *mut _)), GENIE_BACK, WPARAM(h), LPARAM(0));
+        }
+    });
+}
+
+const GENIE_BACK: u32 = WM_APP + 0x31;
+
+fn on_monitor(h: HWND, m: Rect) -> bool {
+    let mut r = windows::Win32::Foundation::RECT::default();
+    unsafe { GetWindowRect(h, &mut r) }.is_ok() && m.contains((r.left + r.right) / 2, (r.top + r.bottom) / 2)
+}
+
 impl Dock {
     pub fn open(monitor: Rect, scale: f32, fixed: bool) -> Result<Dock> {
         let hwnd = unsafe {
@@ -165,7 +231,10 @@ impl Dock {
             x: 0,
             cur_y: monitor.b,
             shown: true,
-            anim: None,
+            y: Spring::new(monitor.b as f32, anim::BOUNCY),
+            clock: Clock::new(),
+            fx: HashMap::new(),
+            pointer: None,
             last_near: Instant::now(),
             accent: accent(),
             press: None,
@@ -175,8 +244,9 @@ impl Dock {
         };
         d.refresh();
         d.cur_y = d.shown_y();
+        d.y.snap(d.cur_y as f32);
         d.place();
-        if !rf_glass::attach(hwnd.0 as isize, true) {
+        if !rf_glass::attach_with(hwnd.0 as isize, d.glass()) {
             log::warn!("dock: rf-glass did not attach, dock has no glass");
         }
         unsafe {
@@ -194,6 +264,21 @@ impl Dock {
 
     fn shown_y(&self) -> i32 {
         self.monitor.b - self.size.1 - (DOCK_GAP * self.scale).round() as i32
+    }
+
+    fn head_px(&self) -> i32 {
+        (HEAD * self.scale).round() as i32
+    }
+
+    /// The glass: the bottom DOCK_DIP of the window, rounded.
+    fn glass(&self) -> rf_glass::GlassOptions {
+        let h = self.head_px() as f32;
+        rf_glass::GlassOptions {
+            shape: Some([0.0, h, self.size.0 as f32, self.size.1 as f32 - h]),
+            radius_px: Some(RADIUS * self.scale),
+            cut_corners: true,
+            ..rf_glass::GlassOptions::window(true)
+        }
     }
 
     fn place(&self) {
@@ -273,17 +358,32 @@ impl Dock {
             })
             .collect();
         self.focused = Some(fg);
-        let size = ((logic::dock_width(self.items.len()) * self.scale).ceil() as i32, (DOCK_DIP * self.scale).round() as i32);
+        // a new app scales in (not at start: the dock's first icons are just there)
+        let first = self.fx.is_empty();
+        let mut fresh = false;
+        for it in &self.items {
+            if !self.fx.contains_key(&it.exe) {
+                self.fx.insert(it.exe.clone(), Fx::new(if first { 1.0 } else { 0.0 }));
+                fresh |= !first;
+            }
+        }
+        self.fx.entry(TILE.to_string()).or_insert_with(|| Fx::new(1.0));
+        let size = ((logic::dock_width(self.items.len()) * self.scale).ceil() as i32, ((DOCK_DIP + HEAD) * self.scale).round() as i32);
         if size != self.size {
             self.size = size;
             self.gfx.surface = None;
+            rf_glass::set_options(self.hwnd.0 as isize, self.glass());
         }
         self.x = (self.monitor.l + self.monitor.r - size.0) / 2;
-        if self.anim.is_none() {
+        if !self.sliding() {
             self.cur_y = if self.shown { self.shown_y() } else { self.monitor.b };
+            self.y.snap(self.cur_y as f32);
         }
         self.place();
         self.draw_logged();
+        if fresh {
+            self.animate();
+        }
     }
 
     fn draw_logged(&mut self) {
@@ -313,9 +413,22 @@ impl Dock {
             dc.Clear(Some(&D2D1_COLOR_F { r: 0.0, g: 0.0, b: 0.0, a: 0.0 }));
             let white = dc.CreateSolidColorBrush(&D2D1_COLOR_F { r: 1.0, g: 1.0, b: 1.0, a: 1.0 }, None)?;
             let accent = dc.CreateSolidColorBrush(&self.accent, None)?;
+            // the glass starts HEAD below the window's top
+            let oy = oy + HEAD;
             // the icon (34), its gap (4) and its dot (4) centred in the dock's height (C#: the item centred vertically)
             let top = logic::dock_top();
             let icon_rect = |x: f32| D2D_RECT_F { left: x + 7.0, top: oy + top, right: x + 7.0 + ICON, bottom: oy + top + ICON };
+            // the same, grown, sunk, lifted and bounced as its motion says; with its opacity
+            let moved = |x: f32, fx: Option<&Fx>| -> (D2D_RECT_F, f32) {
+                let r = icon_rect(x);
+                let Some(f) = fx else { return (r, 1.0) };
+                let (l, p, a) = (f.lift.pos, f.press.pos, f.appear.pos);
+                let k = (1.0 + LIFT_SCALE * l) * (1.0 - 0.12 * p) * anim::lerp(0.3, 1.0, a);
+                let up = LIFT_DIP * l + f.bounce.map_or(0.0, |(t0, _)| BOUNCE_DIP * anim::bounce(t0.elapsed().as_secs_f32()));
+                let (cx, b) = ((r.left + r.right) / 2.0, r.bottom - up);
+                let side = ICON * k;
+                (D2D_RECT_F { left: cx - side / 2.0, top: b - side, right: cx + side / 2.0, bottom: b }, a.clamp(0.0, 1.0))
+            };
             for (i, item) in self.items.iter().enumerate() {
                 if !self.icons.contains_key(&item.exe) {
                     let bmp = icon_bitmap(&dc, &item.exe, (ICON * self.scale).round() as u32, dpi);
@@ -326,11 +439,11 @@ impl Dock {
                 }
                 let x = ox + DOCK_PAD + ITEM_W * i as f32;
                 if let Some(Some(b)) = self.icons.get(&item.exe) {
-                    let r = icon_rect(x);
-                    if let Err(e) = glow_and_reflection(&dc, b, r, oy + DOCK_DIP) {
+                    let (r, alpha) = moved(x, self.fx.get(&item.exe));
+                    if let Err(e) = glow_and_reflection(&dc, b, r, oy + DOCK_DIP, alpha) {
                         log::warn!("dock: glow: {e}");
                     }
-                    dc.DrawBitmap(b, Some(&r), 1.0, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
+                    dc.DrawBitmap(b, Some(&r), alpha, D2D1_INTERPOLATION_MODE_HIGH_QUALITY_CUBIC, None, None);
                 }
                 // open: small dot; focused: wider accent pill (C#: Dock.Item)
                 if !item.wins.is_empty() {
@@ -364,12 +477,13 @@ impl Dock {
             let sx = ox + DOCK_PAD + ITEM_W * self.items.len() as f32 + 6.0;
             white.SetOpacity(0.25);
             dc.FillRectangle(&D2D_RECT_F { left: sx, top: oy + 14.0, right: sx + 1.0, bottom: oy + 50.0 }, &white);
-            let tile = icon_rect(sx + 7.0);
-            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tile, radiusX: 8.0, radiusY: 8.0 }, &accent);
+            let (tile, _) = moved(sx + 7.0, self.fx.get(TILE));
+            let k = (tile.right - tile.left) / ICON;
+            dc.FillRoundedRectangle(&D2D1_ROUNDED_RECT { rect: tile, radiusX: 8.0 * k, radiusY: 8.0 * k }, &accent);
             // ponytail: the C# tile is an accent gradient with 3x3 drawn dots; flat with the Lucide layout-grid here
             white.SetOpacity(0.95);
-            let cell = D2D_RECT_F { left: sx + 7.0, top: oy + top, right: sx + 7.0 + ITEM_W, bottom: oy + top + ICON };
-            let side = LAUNCHPAD_GLYPH;
+            let cell = tile;
+            let side = LAUNCHPAD_GLYPH * k;
             let glyph = D2D_RECT_F {
                 left: (cell.left + cell.right - side) / 2.0,
                 top: (cell.top + cell.bottom - side) / 2.0,
@@ -398,16 +512,18 @@ impl Dock {
                     match logic::click(item.wins.len(), focused) {
                         Click::Launch => {
                             ShellExecuteW(None, w!("open"), &HSTRING::from(item.launch.as_str()), None, None, SW_SHOWNORMAL);
+                            if let Some(f) = self.fx.get_mut(&item.exe) {
+                                f.bounce = Some((Instant::now(), None));
+                            }
                         }
-                        Click::Minimize(i) => {
-                            let _ = ShowWindow(item.wins[i], SW_MINIMIZE);
-                        }
+                        Click::Minimize(i) => crate::genie::minimize(item.wins[i], self.icon_screen_rect(i), self.hwnd),
                         Click::Focus(i) => {
                             let h = item.wins[i];
                             if IsIconic(h).as_bool() {
-                                let _ = ShowWindow(h, SW_RESTORE);
+                                crate::genie::restore(h, self.icon_screen_rect(i), self.hwnd);
+                            } else {
+                                let _ = SetForegroundWindow(h);
                             }
-                            let _ = SetForegroundWindow(h);
                         }
                     }
                 }
@@ -416,10 +532,32 @@ impl Dock {
             None => {}
         }
         self.signature.clear(); // focus changed: redraw at next refresh
+        self.animate();
     }
 
-    fn down(&mut self, x_px: i32) {
+    /// Where icon `i` is on the screen (px), for a window flying to it or out of it.
+    fn icon_screen_rect(&self, i: usize) -> (i32, i32, i32, i32) {
+        let s = self.scale;
+        let l = self.x + ((DOCK_PAD + ITEM_W * i as f32 + 7.0) * s).round() as i32;
+        let t = self.shown_y() + ((HEAD + logic::dock_top()) * s).round() as i32;
+        let side = (ICON * s).round() as i32;
+        (l, t, l + side, t + side)
+    }
+
+    fn down(&mut self, x_px: i32, y_px: i32) {
+        if y_px < self.head_px() {
+            return; // the room above the glass is not the dock
+        }
         let n = self.items.len();
+        let key = match logic::slot_at(x_px as f32 / self.scale, n) {
+            Some(i) if i < n => self.items[i].exe.clone(),
+            Some(_) => TILE.to_string(),
+            None => String::new(),
+        };
+        if let Some(f) = self.fx.get_mut(&key) {
+            f.press.to(1.0);
+            self.animate();
+        }
         if let Some(i) = logic::slot_at(x_px as f32 / self.scale, n).filter(|&i| i < n) {
             self.press = Some((i, x_px));
             unsafe {
@@ -429,6 +567,7 @@ impl Dock {
     }
 
     fn moved(&mut self, x_px: i32) {
+        self.point(Some(x_px as f32 / self.scale));
         let Some((from, x0)) = self.press else { return };
         if self.drag.is_none() && ((x_px - x0).abs() as f32) < DRAG_DIP * self.scale {
             return;
@@ -439,9 +578,20 @@ impl Dock {
         self.draw_logged();
     }
 
-    fn up(&mut self, x_px: i32) {
+    fn release_all(&mut self) {
+        for f in self.fx.values_mut() {
+            f.press.to(0.0);
+        }
+        self.animate();
+    }
+
+    fn up(&mut self, x_px: i32, y_px: i32) {
         unsafe {
             let _ = ReleaseCapture();
+        }
+        self.release_all();
+        if y_px < self.head_px() && self.press.is_none() {
+            return;
         }
         self.press = None;
         match self.drag.take() {
@@ -484,8 +634,8 @@ impl Dock {
         let Some(it) = self.items.get(i) else { return };
         let s = self.scale;
         let l = self.x + ((DOCK_PAD + ITEM_W * i as f32) * s) as i32;
-        let top = self.shown_y();
-        previews::show_for(&it.wins, &it.exe, (l, top, l + (ITEM_W * s) as i32, top + self.size.1), top, s, sticky);
+        let top = self.shown_y() + self.head_px();
+        previews::show_for(&it.wins, &it.exe, (l, top, l + (ITEM_W * s) as i32, top + self.size.1 - self.head_px()), top, s, sticky);
     }
 
     /// Every 80 ms (C#: Dock.Hover): bottom edge or dock under pointer keeps it up; 700 ms away tucks it; resting on an icon
@@ -502,7 +652,7 @@ impl Dock {
         let on = m.contains(p.x, p.y);
         let at_edge = on && p.y >= m.b - 2;
         let pad = (24.0 * self.scale) as i32;
-        let over = on && self.shown && p.x >= self.x - pad && p.x <= self.x + self.size.0 + pad && p.y >= self.shown_y() - pad;
+        let over = on && self.shown && p.x >= self.x - pad && p.x <= self.x + self.size.0 + pad && p.y >= self.shown_y() + self.head_px() - pad;
         let busy = HELD.load(Ordering::Relaxed) || MENU.load(Ordering::Relaxed) || self.press.is_some() || previews::is_open();
         if at_edge || over || busy {
             self.last_near = Instant::now();
@@ -516,7 +666,11 @@ impl Dock {
             }
         }
         // resting on an icon with windows
-        let inside = self.shown && self.anim.is_none() && p.x >= self.x && p.x < self.x + self.size.0 && p.y >= self.cur_y && p.y < self.cur_y + self.size.1;
+        let inside = self.shown && !self.sliding() && p.x >= self.x && p.x < self.x + self.size.0 && p.y >= self.cur_y + self.head_px() && p.y < self.cur_y + self.size.1;
+        // the icons settle when the pointer leaves (no WM_MOUSEMOVE tells that)
+        if !inside && self.pointer.is_some() && self.drag.is_none() {
+            self.point(None);
+        }
         let slot = if inside && self.press.is_none() { logic::slot_at((p.x - self.x) as f32 / self.scale, self.items.len()) } else { None };
         if slot != self.rest.0 {
             self.rest = (slot, Instant::now());
@@ -532,34 +686,84 @@ impl Dock {
     fn slide(&mut self, show: bool) {
         self.shown = show;
         let to = if show { self.shown_y() } else { self.monitor.b };
-        self.anim = Some((Instant::now(), self.cur_y, to));
-        unsafe {
-            if show {
+        // up with a little give, down without (it would bounce out of sight anyway)
+        (self.y.response, self.y.damping) = if show { anim::BOUNCY } else { (0.3, 1.0) };
+        self.y.to(to as f32);
+        if show {
+            unsafe {
                 let _ = ShowWindow(self.hwnd, SW_SHOWNOACTIVATE);
-                rf_glass::shown(self.hwnd.0 as isize);
             }
-            // ponytail: 16 ms timer, not the display's vsync as C# (CompositionTarget.Rendering); time-based, so the speed is right
-            SetTimer(Some(self.hwnd), ANIM_TIMER, 16, None);
+            rf_glass::shown(self.hwnd.0 as isize);
         }
+        self.animate();
     }
 
-    fn step(&mut self) {
-        let Some((start, from, to)) = self.anim else { return };
-        let p = start.elapsed().as_millis() as f32 / SLIDE_MS;
-        self.cur_y = from + ((to - from) as f32 * logic::ease_out(p)).round() as i32;
-        self.place();
-        if p >= 1.0 {
-            self.anim = None;
-            unsafe {
-                let _ = KillTimer(Some(self.hwnd), ANIM_TIMER);
-                if !self.shown {
-                    let _ = ShowWindow(self.hwnd, SW_HIDE);
-                }
+    fn sliding(&self) -> bool {
+        self.y.pos != self.y.target
+    }
+
+    /// The pointer moved over the glass (DIP), or left it: the icons near it grow, the others settle.
+    fn point(&mut self, x: Option<f32>) {
+        self.pointer = x.filter(|_| self.drag.is_none());
+        let n = self.items.len();
+        for (i, key) in self.items.iter().map(|it| it.exe.as_str()).chain([TILE]).enumerate() {
+            let centre = DOCK_PAD + ITEM_W * i as f32 + ITEM_W / 2.0 + if i == n { logic::SEP_W } else { 0.0 };
+            let t = self.pointer.map_or(0.0, |x| anim::falloff((x - centre).abs() / ITEM_W));
+            if let Some(f) = self.fx.get_mut(key) {
+                f.lift.to(t);
             }
+        }
+        self.animate();
+    }
+
+    /// Asks for display frames until everything is at rest.
+    fn animate(&mut self) {
+        self.clock.tick();
+        anim::frames_on(self.hwnd);
+    }
+
+    /// One display frame: the slide, then the icons. Stops asking for frames when nothing moves.
+    fn on_frame(&mut self) {
+        let dt = self.clock.tick();
+        let mut busy = false;
+        if self.y.step(dt) || self.sliding() {
+            busy = true;
+        }
+        let y = self.y.pos.round() as i32;
+        if y != self.cur_y {
+            self.cur_y = y;
+            self.place();
+        }
+        if !self.sliding() && !self.shown && !busy {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_HIDE);
+            }
+        }
+        let mut redraw = false;
+        for (exe, f) in self.fx.iter_mut() {
+            let mut m = f.lift.step(dt) | f.press.step(dt) | f.appear.step(dt);
+            if let Some((t0, end)) = f.bounce {
+                let t = t0.elapsed().as_secs_f32();
+                let started = self.items.iter().any(|it| &it.exe == exe && !it.wins.is_empty());
+                match end {
+                    Some(e) if t >= e => f.bounce = None,
+                    None if started || t > anim::BOUNCE_MAX_S => f.bounce = Some((t0, Some(anim::bounce_end(t)))),
+                    _ => {}
+                }
+                m = true;
+            }
+            redraw |= m;
+        }
+        if redraw {
+            self.draw_logged();
+        }
+        if !busy && !redraw {
+            anim::frames_off(self.hwnd);
         }
     }
 
     fn close(&self) {
+        anim::frames_off(self.hwnd);
         rf_glass::detach(self.hwnd.0 as isize);
         unsafe {
             let _ = DestroyWindow(self.hwnd);
@@ -727,14 +931,25 @@ fn lo(lp: LPARAM) -> i32 {
     (lp.0 & 0xFFFF) as i16 as i32
 }
 
+fn hi(lp: LPARAM) -> i32 {
+    ((lp.0 >> 16) & 0xFFFF) as i16 as i32
+}
+
 unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
     match msg {
         WM_TIMER if wp.0 == HOVER_TIMER => with_dock(hwnd, Dock::hover),
-        WM_TIMER if wp.0 == ANIM_TIMER => with_dock(hwnd, Dock::step),
-        WM_LBUTTONDOWN => with_dock(hwnd, |d| d.down(lo(lp))),
+        anim::WM_FRAME => with_dock(hwnd, Dock::on_frame),
+        GENIE_BACK => {
+            let h = HWND(wp.0 as *mut _);
+            if let Some(icon) = query(hwnd, |d| d.items.iter().position(|it| it.wins.contains(&h)).map(|i| d.icon_screen_rect(i))).flatten() {
+                crate::genie::restore(h, icon, hwnd);
+            }
+        }
+        WM_LBUTTONDOWN => with_dock(hwnd, |d| d.down(lo(lp), hi(lp))),
         WM_MOUSEMOVE => with_dock(hwnd, |d| d.moved(lo(lp))),
-        WM_LBUTTONUP => with_dock(hwnd, |d| d.up(lo(lp))),
+        WM_LBUTTONUP => with_dock(hwnd, |d| d.up(lo(lp), hi(lp))),
         WM_CAPTURECHANGED => with_dock(hwnd, |d| {
+            d.release_all();
             if d.drag.take().is_some() || d.press.take().is_some() {
                 d.draw_logged();
             }
@@ -769,7 +984,7 @@ mod tests {
 
 /// The icon's colour in the glass: a soft blurred copy behind it and a mirrored copy under it that fades out towards the dock's
 /// bottom edge (the look a test run got by accident when the capture saw the dock's own icons; drawn on purpose here).
-fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT_F, bottom: f32) -> Result<()> {
+fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT_F, bottom: f32, alpha: f32) -> Result<()> {
     use windows::Win32::Graphics::Direct2D::Common::{D2D1_COMPOSITE_MODE_SOURCE_OVER, D2D1_GRADIENT_STOP};
     use windows::Win32::Graphics::Direct2D::{
         CLSID_D2D1GaussianBlur, D2D1_ANTIALIAS_MODE_PER_PRIMITIVE, D2D1_EXTEND_MODE_CLAMP, D2D1_GAMMA_2_2,
@@ -797,11 +1012,13 @@ fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT
         layerOptions: D2D1_LAYER_OPTIONS1_NONE,
     };
     let everywhere = D2D_RECT_F { left: -1e6, top: -1e6, right: 1e6, bottom: 1e6 };
+    // the icon may be drawn grown or shrunk (the dock's motion): the blurred copies follow
+    let k = (r.right - r.left) / ICON;
     unsafe {
         // glow: wide blur, behind the icon
         let glow = blurred(9.0)?;
-        dc.PushLayer(&layer(everywhere, 0.75, None), None);
-        dc.SetTransform(&Matrix3x2::translation(r.left, r.top));
+        dc.PushLayer(&layer(everywhere, 0.75 * alpha, None), None);
+        dc.SetTransform(&Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: k, M31: r.left, M32: r.top });
         dc.DrawImage(&glow, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         dc.SetTransform(&Matrix3x2::identity());
         dc.PopLayer();
@@ -819,8 +1036,8 @@ fn glow_and_reflection(dc: &ID2D1DeviceContext, icon: &ID2D1Bitmap1, r: D2D_RECT
             &coll,
         )?;
         let below = D2D_RECT_F { left: r.left - 2.0, top: m, right: r.right + 2.0, bottom };
-        dc.PushLayer(&layer(below, 1.0, Some(&fade.cast()?)), None);
-        let mirror = Matrix3x2 { M11: 1.0, M12: 0.0, M21: 0.0, M22: -1.0, M31: r.left, M32: m + (r.bottom - r.top) };
+        dc.PushLayer(&layer(below, alpha, Some(&fade.cast()?)), None);
+        let mirror = Matrix3x2 { M11: k, M12: 0.0, M21: 0.0, M22: -k, M31: r.left, M32: m + (r.bottom - r.top) };
         dc.SetTransform(&mirror);
         dc.DrawImage(&blurred(1.2)?, None, None, D2D1_INTERPOLATION_MODE_LINEAR, D2D1_COMPOSITE_MODE_SOURCE_OVER);
         dc.SetTransform(&Matrix3x2::identity());

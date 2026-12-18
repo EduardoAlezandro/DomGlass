@@ -342,6 +342,10 @@ pub fn unregister_panel(hwnd: HWND) {
 pub const POPUP_CLASS: PCWSTR = w!("DomGlass.Popup");
 
 unsafe extern "system" fn panel_proc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+    if msg == crate::anim::WM_FRAME {
+        crate::pop::frame(hwnd);
+        return LRESULT(0);
+    }
     let panel = PANELS.with_borrow(|v| v.iter().find(|p| p.0 == hwnd.0 as isize).map(|p| p.1.clone()));
     // A message sent while the panel handles another one (ShowWindow, a modal menu) finds it busy and gets the default: never a
     // second borrow, since the release build aborts on a panic.

@@ -95,6 +95,7 @@ pub fn close_all() {
         if let Some(rc) = i.take()
             && let Ok(l) = rc.try_borrow()
         {
+            crate::pop::cut(l.win.hwnd);
             rf_glass::detach(l.win.hwnd.0 as isize);
             ui::unregister_panel(l.win.hwnd);
             unsafe {
@@ -152,6 +153,7 @@ impl Launchpad {
             let _ = ShowWindow(self.win.hwnd, SW_SHOW);
             SetTimer(Some(self.win.hwnd), T_CARET, 530, None);
         }
+        crate::pop::show(self.win.hwnd, &self.win.gfx.visual, &self.win.gfx.dcomp, GlassOptions::window(true), crate::pop::LAUNCHPAD);
         rf_glass::shown(self.win.hwnd.0 as isize);
         ui::force_foreground(self.win.hwnd);
         self.paint();
@@ -167,8 +169,8 @@ impl Launchpad {
         unsafe {
             let _ = KillTimer(Some(self.win.hwnd), T_CARET);
             let _ = KillTimer(Some(self.win.hwnd), T_GLIDE);
-            let _ = ShowWindow(self.win.hwnd, SW_HIDE);
         }
+        crate::pop::hide(self.win.hwnd);
         self.icons.clear();
     }
 

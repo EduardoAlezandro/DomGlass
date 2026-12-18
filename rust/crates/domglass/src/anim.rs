@@ -34,8 +34,6 @@ pub struct Spring {
 pub const SNAPPY: (f32, f32) = (0.28, 0.92);
 /// A little bounce: the dock, a window flying to or from the dock, icons.
 pub const BOUNCY: (f32, f32) = (0.38, 0.72);
-/// Slow and soft: large surfaces (Launchpad, explorer pages).
-pub const SMOOTH: (f32, f32) = (0.45, 1.0);
 
 impl Spring {
     pub fn new(pos: f32, (response, damping): (f32, f32)) -> Spring {
@@ -151,6 +149,30 @@ pub fn lerp(a: f32, b: f32, t: f32) -> f32 {
     a + (b - a) * t
 }
 
+/// One bounce lasts this long (s); an app that has not shown a window after `BOUNCE_MAX_S` stops bouncing anyway.
+pub const BOUNCE_S: f32 = 0.62;
+pub const BOUNCE_MAX_S: f32 = 5.0;
+
+/// Height (0..1) of a launching icon `t` seconds in: arcs like a thrown ball, landing every `BOUNCE_S`.
+pub fn bounce(t: f32) -> f32 {
+    if t <= 0.0 {
+        return 0.0;
+    }
+    let f = (t / BOUNCE_S).fract();
+    1.0 - (2.0 * f - 1.0).powi(2)
+}
+
+/// When the bounce under way at `t` lands: the icon never stops in mid-air.
+pub fn bounce_end(t: f32) -> f32 {
+    (t / BOUNCE_S).ceil().max(1.0) * BOUNCE_S
+}
+
+/// How much an icon `d` icon widths from the pointer grows (1 under it, 0 from 1.6 widths away), smooth at both ends.
+pub fn falloff(d: f32) -> f32 {
+    let v = (1.0 - d / 1.6).clamp(0.0, 1.0);
+    v * v * (3.0 - 2.0 * v)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -181,7 +203,7 @@ mod tests {
 
     #[test]
     fn critical_does_not_overshoot_and_bouncy_does() {
-        let mut a = Spring::new(0.0, SMOOTH);
+        let mut a = Spring::new(0.0, (0.45, 1.0));
         a.to(100.0);
         assert!(run(a, 120.0).1 <= 100.0 + 0.01);
         let mut b = Spring::new(0.0, BOUNCY);
@@ -195,6 +217,24 @@ mod tests {
         s.to(10.0);
         s.step(5.0); // a 5 s hitch counts as 0.1 s
         assert!(s.pos.is_finite() && s.pos < 20.0);
+    }
+
+    #[test]
+    fn bounce_lands_on_the_ground() {
+        assert_eq!(bounce(0.0), 0.0);
+        assert!((bounce(BOUNCE_S / 2.0) - 1.0).abs() < 1e-4);
+        assert!(bounce(BOUNCE_S * 0.999) < 0.01);
+        assert_eq!(bounce_end(0.1), BOUNCE_S);
+        assert_eq!(bounce_end(BOUNCE_S * 1.5), BOUNCE_S * 2.0);
+        assert!(bounce(bounce_end(1.37) - 1e-3) < 0.01);
+    }
+
+    #[test]
+    fn falloff_is_one_under_the_pointer_and_none_far_away() {
+        assert_eq!(falloff(0.0), 1.0);
+        assert_eq!(falloff(1.6), 0.0);
+        assert_eq!(falloff(5.0), 0.0);
+        assert!(falloff(0.5) > falloff(1.0));
     }
 
     #[test]
